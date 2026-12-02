@@ -53,7 +53,7 @@ export function project({
   const have = {
     subjects: new Set(subjects.map((s) => `${s.medium}:${s.id}`)),
     doulists: new Set(doulists.map((d) => d.upstream_id)),
-    longform: new Set(longform.map((l) => l.upstream_id)),
+    longform: new Set(longform.map((l) => `${l.kind}:${l.upstream_id}`)),
     albums: new Set(albums.map((a) => a.upstream_id)),
     groupTopics: new Set(group_topics.map((t) => t.upstream_id)),
   };
@@ -302,6 +302,10 @@ function projectBroadcast(b, targets, have = { subjects: new Set(), doulists: ne
   const f = r.fields;
   const target = f.target_id ? (targets.get(f.target_id) ?? null) : null;
   const reply = replyCounts.get(`${b.account?.user_id}:${replyIdentity(b.url, false)}`);
+  const fullTextCandidate = f.full_text_url ? localLongform(f.full_text_url) : null;
+  const fullText = fullTextCandidate && have.longform.has(`${fullTextCandidate.kind}:${fullTextCandidate.id}`)
+    ? fullTextCandidate
+    : null;
 
   return {
     kind: 'broadcast',
@@ -335,9 +339,10 @@ function projectBroadcast(b, targets, have = { subjects: new Set(), doulists: ne
     // 正文被豆瓣截断了，`text` 只是开头。**页面上必须说出来**——
     // 显示半截正文而不声明，站点就在替档案说假话。
     textTruncated: Boolean(f.text_truncated),
-    // 全文在哪。实测它指向的是一篇日记，而日记的全文本来就在档案里，
-    // 所以这里把它接回**本地**的那一页，而不是回退到豆瓣。
-    fullText: f.full_text_url ? localLongform(f.full_text_url) : null,
+    // 全文在哪。只有当档案里确实保留了这篇长文（含通过隐私筛选后的日记/评论）时才接回本地页：
+    // `/topic/<id>/` 既可能是新版日记，也可能是未进入日记列表的长广播；不核对存在性就会产出
+    // 指向不存在 `note/<id>.md` 的死链，并把长广播误称为日记。接不上时保持 null，也不回退到豆瓣。
+    fullText,
     lastSeenAt: r.last_observed_at,
   };
 }
@@ -352,10 +357,11 @@ function projectBroadcast(b, targets, have = { subjects: new Set(), doulists: ne
  */
 function localLongform(url) {
   if (/\/group\/topic\//.test(url)) return null;
-  const m = /\/(note|topic|review)\/(\d+)/.exec(url);
+  const m = /(?:^https?:\/\/(?:[a-z0-9-]+\.)?douban\.com|^)\/(note|topic|review)\/(\d+)\/?(?:[?#]|$)/i.exec(url);
   if (!m) return null;
-  // /topic/ 与 /note/ 是同一种东西的两种 URL 形状，都落在 note/ 目录下。
-  return { kind: m[1] === 'review' ? 'review' : 'note', id: m[2] };
+  // /topic/ 与 /note/ 共享 note/ 目录形状，但 /topic/ 也可能是长广播；
+  // 调用方必须再核对 have.longform 确认本地真有这篇长文。
+  return { kind: m[1].toLowerCase() === 'review' ? 'review' : 'note', id: m[2] };
 }
 
 /**
@@ -418,7 +424,7 @@ function resolveParts(parts, have) {
 
     const lf = localLongform(p.url);
     if (lf) {
-      return have.longform.has(lf.id)
+      return have.longform.has(`${lf.kind}:${lf.id}`)
         ? { text: p.text, href: `${lf.kind}/${lf.id}.md` }
         : { text: p.text };
     }
