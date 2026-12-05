@@ -581,17 +581,35 @@ export function groupJoinsPage(joins, { images = {} } = {}) {
  * @param {string} linkPrefix
  * @returns {string|null}
  */
-function partsMarkdown(parts, fallback, linkPrefix) {
-  if (!parts?.length) return fallback ? plainText(fallback) : null;
-  return parts.map((p) => {
-    const label = plainText(p.text);
-    if (!p.href) return label;
-    // **文字两边的空格不能进链接**：`[ 相册 ](…)` 会把空格画上下划线。
-    const lead = /^\s*/.exec(p.text)[0];
-    const tail = /\s*$/.exec(p.text)[0];
-    const core = plainText(p.text.trim());
-    if (!core) return label;
-    return `${lead}[${core}](${p.external ? p.href : linkPrefix + p.href})${tail}`;
+function partsMarkdown(parts, fallback, linkPrefix, { preserveListMarkers = false } = {}) {
+  if (!parts?.length) return fallback ? plainText(fallback, { preserveListMarkers }) : null;
+  let atLineStart = true;
+  return parts.map((p, idx) => {
+    const nextText = parts[idx + 1]?.text ?? '';
+    const renderPlain = (text) => {
+      if (!preserveListMarkers) return plainText(text);
+      const lines = text.split('\n');
+      return lines.map((line, lineIdx) => {
+        const startsLine = lineIdx > 0 || atLineStart;
+        const isBullet = startsLine && (
+          /^- \S/.test(line)
+          || (line === '- ' && lineIdx === lines.length - 1 && /^\S/.test(nextText))
+        );
+        return isBullet ? `- ${plainText(line.slice(2))}` : plainText(line);
+      }).join('\n');
+    };
+    let out;
+    if (!p.href) {
+      out = renderPlain(p.text);
+    } else {
+      // **文字两边的空格不能进链接**：`[ 相册 ](…)` 会把空格画上下划线。
+      const lead = /^\s*/.exec(p.text)[0];
+      const tail = /\s*$/.exec(p.text)[0];
+      const core = plainText(p.text.trim());
+      out = core ? `${lead}[${core}](${p.external ? p.href : linkPrefix + p.href})${tail}` : renderPlain(p.text);
+    }
+    if (p.text.length) atLineStart = p.text.endsWith('\n');
+    return out;
   }).join('');
 }
 
@@ -736,9 +754,10 @@ export function broadcastBlock(b, { images = {}, covers = {}, linkPrefix = '../'
     out.push(line, '');
   }
 
+  const bodyOpts = b.preserveListMarkers ? { preserveListMarkers: true } : undefined;
   const bodyText = b.textParts?.length
-    ? partsMarkdown(b.textParts, b.text, linkPrefix)
-    : (b.text ? plainText(b.text) : null);
+    ? partsMarkdown(b.textParts, b.text, linkPrefix, bodyOpts)
+    : (b.text ? plainText(b.text, bodyOpts) : null);
   if (bodyText) out.push(bodyText, '');
   // **被截断就说出来。** 显示半截正文而不声明，站点就在替档案说假话。
   // 接得回本地长文页就给个链接（同样用 .md 相对路径，不硬编码 URL 方案）；

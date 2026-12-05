@@ -339,6 +339,9 @@ function projectBroadcast(b, targets, have = { subjects: new Set(), doulists: ne
     // 正文被豆瓣截断了，`text` 只是开头。**页面上必须说出来**——
     // 显示半截正文而不声明，站点就在替档案说假话。
     textTruncated: Boolean(f.text_truncated),
+    // 经 personal-topic 详情页（.rich-content）补全的长广播，其 `- ` 来自真实 `<ul><li>`，
+    // 与长文正文一样需保留列表标记；普通纯文本广播仍按字面转义。
+    preserveListMarkers: !f.text_truncated && Boolean(f.full_text_url),
     // 全文在哪。只有当档案里确实保留了这篇长文（含通过隐私筛选后的日记/评论）时才接回本地页：
     // `/topic/<id>/` 既可能是新版日记，也可能是未进入日记列表的长广播；不核对存在性就会产出
     // 指向不存在 `note/<id>.md` 的死链，并把长广播误称为日记。接不上时保持 null，也不回退到豆瓣。
