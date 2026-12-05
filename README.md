@@ -282,7 +282,7 @@ book.douban.com/subject/4820710/      → m.douban.com/book/subject/4820710/
 - **小组划分**：豆备坚持个人 UGC 归档定位，严格排除无边界的社交外围（Social Periphery）。豆瓣小组社区广场、他人回帖及讨论串由于体量无限且涉及他人隐私，不予收录；用户本人发起的讨论主帖（`publish`）与加入的小组列表（`joins`）属于有界的个人资产，已确定纳入后续支持规划；在他人帖子下的回帖因定位复杂度高暂缓。
 
 **长广播正文关联机制**：
-早期样本中的显式“（全文）”链接指向独立日记，由日记路线收录；解析器保留 `text_truncated` 与 `full_text_url`。不能据此断言所有广播详情都只是日记，也不以句尾省略号判断截断。当前已支持带标题的 personal topic 列表内容；开启回复首屏后，合格的 status／personal topic 另存详情 HTML 与首屏 API，详情暂不用于增强 Canonical 正文。完整范围见[广播快照设计](docs/designs/done/broadcast-details-and-replies.md)。
+早期样本中的显式“（全文）”链接指向独立日记，由日记路线收录；但豆瓣也会把未入日记列表的个人长广播存为 personal topic（`/topic/<id>/`）。在任意已登录视角（本人或公开登录，独立于 `broadcastReplySnapshot` 开关）下，扩展会按结构识别列表页的 personal topic「（全文）」截断卡片，自动抓取对应的 `broadcast.item` 详情页及其正文内嵌图（`asset.longform_embed`），并在增量／刷新可变内容时自动从历史广播列表补抓存量；匿名公开视角因豆瓣返回 403 不发请求。解析器 0.19.0 起核验作者 UID 一致且该 `/topic/<id>/` 未归档为正式日记后，将完整正文、行内链接与内嵌图合入 `broadcasts.ndjson`（`text_truncated: false`，并通过 `omitted_fields` 避免后续列表抓取引发修订乒乓）；站点生成器仅在本地 `longform.ndjson` 确有对应长文时才生成 `../note/<id>.md` 链接，避免死链。第三方回复首屏（`broadcast.comments_snapshot`）与普通 `/status/` 详情仍严格限定为本人默认关闭的原始快照，不进入 Canonical 或站点。详见[截断长广播全文设计](docs/designs/truncated-broadcast-full-text.md)与[广播快照设计](docs/designs/done/broadcast-details-and-replies.md)。
 
 - **图片归档与长文正文捕获**：完整支持离线查看，彻底消除备份对远程图床的依赖；
 - **全量抓取压力验证**：单次连续抓取 4 小时 16 分钟，成功捕获 5880 个资源对象，零异常失败；
