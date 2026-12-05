@@ -29,6 +29,7 @@
  */
 
 import { stripTagsAndDecode, decodeEntities } from './html-entities.js';
+import { sliceDiv } from './extract-longform.js';
 
 /** 一条广播的外壳。转发不是嵌套结构：豆瓣把原作者那条整个渲染成一个顶层 wrapper。 */
 const WRAPPER = /<div class="new-status status-wrapper[^"]*"[^>]*>/g;
@@ -208,7 +209,8 @@ function extractImages(seg) {
 function fullTextUrl(seg) {
   const q = /<blockquote[^>]*>([\s\S]*?)<\/blockquote>/.exec(seg);
   if (!q) return null;
-  return /<a href="([^"]+)"[^>]*>（全文）<\/a>\s*<\/p>/.exec(q[1])?.[1] ?? null;
+  const raw = /<a\s[^>]*href="([^"]+)"[^>]*>（全文）<\/a>\s*<\/p>/.exec(q[1])?.[1] ?? null;
+  return raw ? decodeEntities(raw) : null;
 }
 
 /**
@@ -621,5 +623,267 @@ function broadcastText(quote) {
   }
   const parts = rawParts.filter((p) => p.text !== '');
   return { text: fullText, parts };
+}
+
+const PERSONAL_TOPIC_PATH = /^\/topic\/([1-9]\d*)\/$/;
+
+/**
+ * 若 URL 是豆瓣主站 `/topic/<id>/`，返回数字 topicId；否则返回 null。
+ *
+ * @param {string|null|undefined} rawUrl
+ * @returns {string|null}
+ */
+export function personalTopicId(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return null;
+  let u;
+  try { u = new URL(rawUrl); } catch { return null; }
+  if (u.origin !== 'https://www.douban.com') return null;
+  return PERSONAL_TOPIC_PATH.exec(u.pathname)?.[1] ?? null;
+}
+
+/**
+ * 从 `{` 开始配平一个 JSON 对象字面量（跳过字符串内的花括号与转义字符）。
+ * 绝不执行 JS，抽出的片段交给 `JSON.parse`。
+ *
+ * @param {string} str
+ * @param {number} openAt
+ * @returns {string|null}
+ */
+function sliceBalancedJsonObject(str, openAt) {
+  if (str[openAt] !== '{') return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = openAt; i < str.length; i += 1) {
+    const ch = str[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; continue; }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return str.slice(openAt, i + 1);
+    }
+  }
+  return null;
+}
+
+/**
+ * 纯数据解析 personal-topic 详情页中的 `_COMMENTS_CONFIG`，核验作者与目标 topic ID。
+ *
+ * 实测两种写法并存：单行 `'author': {"id":"111",...},` 与多行缩进 JSON 对象
+ * （如公开登录视角访问他人长广播）。只认 `'author'.id`，绝不读取 `'user'.id`
+ * （那是当前查看者）。
+ *
+ * @param {string} html
+ * @returns {{ownerUserId: string, topicId: string}|null}
+ */
+export function personalTopicIdentity(html) {
+  if (typeof html !== 'string') return null;
+  const scripts = [...html.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)]
+    .map((m) => m[1])
+    .filter((s) => /^\s*var\s+_COMMENTS_CONFIG\s*=\s*\{/m.test(s));
+  if (scripts.length !== 1) return null;
+  const config = scripts[0];
+  if (!/^\s*var\s+FRODO_API_PREFIX\s*=\s*['"]https:\/\/m\.douban\.com\/rexxar['"];\s*$/m.test(config)
+    || !/^\s*['"]service['"]\s*:\s*['"]group['"],\s*$/m.test(config)
+    || !/^\s*['"]comments['"]\s*:\s*FRODO_API_PREFIX\s*\+\s*['"]\/api\/v2\/group\/topic\/:topic_id\/comments['"],\s*$/m.test(config)) {
+    return null;
+  }
+  const authorStarts = [...config.matchAll(/^\s*['"]author['"]\s*:\s*(?=\{)/gm)];
+  const targets = [...config.matchAll(/^\s*['"]target['"]\s*:\s*\{\s*['"]id['"]\s*:\s*['"]([1-9]\d*)['"]/gm)];
+  if (authorStarts.length !== 1 || targets.length !== 1) return null;
+  const braceAt = authorStarts[0].index + authorStarts[0][0].length;
+  const rawAuthor = sliceBalancedJsonObject(config, braceAt);
+  if (!rawAuthor) return null;
+  if (!/^\s*(?:,|\r?\n|\})/.test(config.slice(braceAt + rawAuthor.length))) return null;
+  try {
+    const author = JSON.parse(rawAuthor);
+    return typeof author?.id === 'string' && /^[1-9]\d*$/.test(author.id)
+      ? { ownerUserId: author.id, topicId: targets[0][1] }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 把 `.rich-content` 内的 HTML 转成广播正文的 `{ text, textParts, images }`。
+ *
+ * - 剥掉 `<script>`、`<style>`、HTML 注释。
+ * - 内嵌的 doubanio `<img>` 收到 `images`（去重保序），**不**写成正文里的 Markdown 图片语法
+ *   （站点生成器对广播正文走纯文本转义，附图统一从 `broadcast.images` 渲染）。
+ * - 段落、`<br>`、列表项与图注容器保持清晰断行；行内链接进入 `textParts`（解包 link2）。
+ * - 硬性不变量：`textParts ? textParts.map((p) => p.text).join('') === text : true`。
+ *
+ * @param {string} richHtml
+ * @returns {{text: string|null, textParts: {text: string, url?: string}[]|null, images: string[]}}
+ */
+function extractTopicRichBody(richHtml) {
+  const clean = richHtml
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+
+  /** @type {Set<string>} */
+  const images = new Set();
+  for (const m of clean.matchAll(/<img\b[^>]*\bsrc=["'](https:\/\/[^"']+)["'][^>]*>/gi)) {
+    const src = decodeEntities(m[1]);
+    if (isDoubanioImage(src)) images.add(src);
+  }
+
+  const formatted = clean
+    .replace(/\r\n?/g, '\n')
+    .replace(/<img\b[^>]*>/gi, '')
+    // 去掉源码排版在块级标签之间的缩进空白，防止第二段起被 CommonMark 误判为代码块
+    .replace(/[ \t]*\n[ \t]*(?=<\/?(?:p|div|li|ul|ol|h[1-6]|blockquote)\b)/gi, '\n')
+    .replace(/(<(?:p|div|li|h[1-6]|blockquote)\b[^>]*>)\n[ \t]+/gi, '$1')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n\n')
+    .replace(/\n?<li\b[^>]*>/gi, '\n- ')
+    .replace(/<\/(?:ul|ol)>/gi, '\n\n')
+    .replace(/<\/div>/gi, '\n')
+    .replace(/<\/h[1-6]>/gi, '\n\n')
+    .replace(/<\/blockquote>/gi, '\n\n');
+
+  const stripBlockText = (seg) => {
+    let t = decodeEntities(seg.replace(/<[^>]+>/g, '')).replace(/\r\n?/g, '\n');
+    while (/\n[ \t]+\n/.test(t)) t = t.replace(/\n[ \t]+\n/g, '\n\n');
+    return t.replace(/\n{3,}/g, '\n\n');
+  };
+
+  /** @type {{text: string, url?: string}[]} */
+  const rawParts = [];
+  let cursor = 0;
+  for (const m of formatted.matchAll(/<a\s[^>]*href=(["'])([^"']*)\1[^>]*>([\s\S]*?)<\/a>/gi)) {
+    if (m.index > cursor) {
+      rawParts.push({ text: stripBlockText(formatted.slice(cursor, m.index)) });
+    }
+    const linkText = decodeEntities(m[3].replace(/<[^>]+>/g, '')).replace(/\r\n?/g, '\n');
+    const rawHref = decodeEntities(m[2]).trim();
+    let url = null;
+    if (rawHref && !/^javascript:/i.test(rawHref) && !rawHref.startsWith('#')) {
+      try {
+        const resolved = new URL(rawHref, 'https://www.douban.com/').href;
+        if (/^https?:\/\//i.test(resolved)) url = unwrapLink(resolved);
+      } catch {}
+    }
+    rawParts.push(url ? { text: linkText, url } : { text: linkText });
+    cursor = m.index + m[0].length;
+  }
+  if (cursor < formatted.length) {
+    rawParts.push({ text: stripBlockText(formatted.slice(cursor)) });
+  }
+
+  for (let i = 0; i < rawParts.length; i += 1) {
+    if (!rawParts[i].text) continue;
+    rawParts[i].text = rawParts[i].text.replace(/^\s+/, '');
+    if (rawParts[i].text) break;
+  }
+  for (let i = rawParts.length - 1; i >= 0; i -= 1) {
+    if (!rawParts[i].text) continue;
+    rawParts[i].text = rawParts[i].text.replace(/\s+$/, '');
+    if (rawParts[i].text) break;
+  }
+
+  /** @type {{text: string, url?: string}[]} */
+  const merged = [];
+  let trailingNewlines = 0;
+  for (const part of rawParts) {
+    let text = part.text;
+    if (!text) continue;
+    if (trailingNewlines > 0 && text.startsWith('\n')) {
+      const lead = /^\n+/.exec(text)[0].length;
+      const drop = Math.max(0, trailingNewlines + lead - 2);
+      if (drop > 0) text = text.slice(Math.min(drop, lead));
+      if (!text) continue;
+    }
+    const tail = /\n+$/.exec(text);
+    trailingNewlines = tail ? tail[0].length : 0;
+    const prev = merged[merged.length - 1];
+    if (!part.url && prev && !prev.url) prev.text += text;
+    else merged.push(part.url ? { text, url: part.url } : { text });
+  }
+
+  const text = merged.map((p) => p.text).join('') || null;
+  const hasLinks = merged.some((p) => Boolean(p.url));
+  return {
+    text,
+    textParts: text && hasLinks ? merged : null,
+    images: [...images],
+  };
+}
+
+/**
+ * 从已核验的 personal-topic（`/topic/<id>/`）`broadcast.item` 详情页抽取完整正文与内嵌图。
+ *
+ * 必须同时满足：
+ * 1. `requestUrl` 落在 `https://www.douban.com/topic/<id>/`；
+ * 2. 页面含 `<div class="personal-topic" id="topic-content">`（顺序不限）；
+ * 3. `_COMMENTS_CONFIG` 核验 `author.id === ownerUserId` 且 `target.id === topicId`；
+ * 4. 容器内存在可配平的 `.rich-content` 且至少抽出正文或内嵌图之一。
+ *
+ * @param {string} html
+ * @param {string} requestUrl
+ * @param {string} ownerUserId
+ * @returns {{topicId: string, hasTitle: boolean, title: string|null, text: string|null, textParts: {text: string, url?: string}[]|null, images: string[]}|null}
+ */
+export function extractBroadcastTopicDetail(html, requestUrl, ownerUserId) {
+  if (typeof html !== 'string' || !ownerUserId) return null;
+  const topicId = personalTopicId(requestUrl);
+  if (!topicId) return null;
+
+  let containerAt = -1;
+  for (const m of html.matchAll(/<div\b[^>]*>/gi)) {
+    const tag = m[0];
+    const id = /\bid=(["'])([^"']+)\1/i.exec(tag)?.[2];
+    const cls = /\bclass=(["'])([^"']+)\1/i.exec(tag)?.[2];
+    if (id === 'topic-content' && cls && cls.split(/\s+/).includes('personal-topic')) {
+      containerAt = m.index;
+      break;
+    }
+  }
+  if (containerAt < 0) return null;
+
+  const identity = personalTopicIdentity(html);
+  if (!identity || identity.topicId !== topicId || identity.ownerUserId !== String(ownerUserId)) {
+    return null;
+  }
+
+  const topicBox = sliceDiv(html, containerAt);
+  if (topicBox == null) return null;
+
+  let richAt = -1;
+  for (const m of topicBox.matchAll(/<div\b[^>]*>/gi)) {
+    const cls = /\bclass=(["'])([^"']+)\1/i.exec(m[0])?.[2];
+    if (cls && cls.split(/\s+/).includes('rich-content')) {
+      richAt = m.index;
+      break;
+    }
+  }
+  if (richAt < 0) return null;
+
+  const richHtml = sliceDiv(topicBox, richAt);
+  if (richHtml == null) return null;
+
+  const body = extractTopicRichBody(richHtml);
+  if (body.text === null && body.images.length === 0) return null;
+
+  const h1 = /<h1\b[^>]*\bclass=(["'])[^"']*\btopic-title\b[^"']*\1[^>]*>([\s\S]*?)<\/h1>/i.exec(html);
+  const hasTitle = Boolean(h1);
+  const title = h1 ? stripTags(h1[2]) : null;
+
+  return {
+    topicId,
+    hasTitle,
+    title,
+    text: body.text,
+    textParts: body.textParts,
+    images: body.images,
+  };
 }
 

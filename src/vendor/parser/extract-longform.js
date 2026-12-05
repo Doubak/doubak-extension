@@ -47,7 +47,7 @@ import { decodeEntities } from './html-entities.js';
  * @param {number} openAt  起始 `<div` 的下标
  * @returns {string|null}
  */
-function sliceDiv(html, openAt) {
+export function sliceDiv(html, openAt) {
   const bodyStart = html.indexOf('>', openAt);
   if (bodyStart < 0) return null;
   let depth = 1;

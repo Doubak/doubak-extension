@@ -16,7 +16,7 @@
 
 import { extractProfile } from './extract-profile.js';
 import { extractMarks } from './extract.js';
-import { extractBroadcasts } from './extract-broadcast.js';
+import { extractBroadcasts, extractBroadcastTopicDetail, personalTopicId } from './extract-broadcast.js';
 import { topology, assertSingleAccount } from './topology.js';
 import { canonicalAccount, accountsFromSources } from './account.js';
 import { extractSubjectDetail } from './extract-subject.js';
@@ -75,7 +75,8 @@ import {
 // 0.15.3：保留 topic 广播的独立标题和原页链接。
 // 0.15.4：广播多出 text_parts —— 正文里那几个链接（话题、@豆友、站外链接、作品名…）。
 // 0.18.0：电影系列快照；subject 列表/详情字段按捕获时间重放，省略来源独立记录。
-export const PARSER_VERSION = 'doubak-data-parser/0.18.0';
+// 0.19.0：解码广播 full_text_url 实体；按时间重放并合入经核验的 personal-topic broadcast.item 全文与内嵌图。
+export const PARSER_VERSION = 'doubak-data-parser/0.19.0';
 export const CANONICAL_VERSION = 'canonical/1.4';
 
 /** 路线状态词 → canonical 的封闭词表。 */
@@ -226,6 +227,9 @@ export async function parse(sources, opts = {}) {
   // 只缓存抽取后的稀疏字段；全输入确认标记资格后重放，详情本身不创建作品。
   const subjectPatches = [];
   const subjectKeys = new Set();
+  // 广播列表与 personal-topic 详情按时间重放；必须在全集 longform 建完后再决定是否合入。
+  const broadcastTimelinePatches = [];
+  const broadcastDetailPatches = [];
   const warnings = [];
   // 被 --ignore-warnings 放行的那条，照样记进告警里：绕过的是「停下来」，不是「说出来」。
   if (accountWarning) warnings.push({ type: 'multiple_accounts', accounts: topo.accounts, message: accountWarning });
@@ -320,9 +324,19 @@ export async function parse(sources, opts = {}) {
         continue;
       }
 
-      if (['broadcast.comments_snapshot', 'broadcast.item'].includes(row.intent)) {
+      if (row.intent === 'broadcast.comments_snapshot') {
         stats.rawOnlyCaptures.push({ capture_id: row.capture_id, intent: row.intent, verdict: row.verdict,
-          scope: row.intent === 'broadcast.comments_snapshot' ? 'first_page_only' : 'detail_html_only' });
+          scope: 'first_page_only' });
+        continue;
+      }
+      if (row.intent === 'broadcast.item') {
+        const topicId = row.verdict === 'ok' && row.surface === 'html' ? personalTopicId(row.url) : null;
+        if (topicId) {
+          work.push({ src, row, kind: 'broadcast_detail', topicId, auth: 'none' });
+        } else {
+          stats.rawOnlyCaptures.push({ capture_id: row.capture_id, intent: row.intent, verdict: row.verdict,
+            scope: 'detail_html_only' });
+        }
         continue;
       }
       if (row.intent === 'profile.overview') {
@@ -702,6 +716,27 @@ export async function parse(sources, opts = {}) {
       continue;
     }
 
+    if (kind === 'broadcast_detail') {
+      // 同 broadcast.timeline：授权必须来自 manifest 显式账号，不走认领账号。
+      const owner = src.manifest?.account?.user_id;
+      const detail = owner ? extractBroadcastTopicDetail(html, row.url, owner) : null;
+      if (!detail) {
+        stats.rawOnlyCaptures.push({ capture_id: row.capture_id, intent: row.intent, verdict: row.verdict,
+          scope: 'detail_html_only' });
+        continue;
+      }
+      broadcastDetailPatches.push({
+        owner: String(owner),
+        topicId: detail.topicId,
+        detail: detached(detail),
+        observation: { ...observationBase },
+        bundleId: src.bundleId,
+        captureId: row.capture_id,
+        row: { capture_id: row.capture_id, intent: row.intent, verdict: row.verdict },
+      });
+      continue;
+    }
+
     if (kind === 'broadcast') {
       // **这里刻意不走 `accountOf(src)`。**
       //
@@ -731,7 +766,17 @@ export async function parse(sources, opts = {}) {
       }
       for (const b of bs) {
         stats.observations += 1;
-        upsertBroadcast(broadcasts, { b, account: accountOf(src), observation: { ...observationBase }, parserVersion });
+        broadcastTimelinePatches.push({
+          kind: 'timeline',
+          sid: b.sid,
+          owner: String(owner),
+          topicId: personalTopicId(b.fullTextUrl),
+          b: detached(b),
+          account: accountOf(src),
+          observation: { ...observationBase },
+          bundleId: src.bundleId,
+          captureId: row.capture_id,
+        });
       }
       continue;
     }
@@ -774,6 +819,74 @@ export async function parse(sources, opts = {}) {
 
   }
   if (lastSrc) lastSrc.close();
+
+  // 广播列表与经核验的 personal-topic 详情按时间重放：
+  // 1) 若该 /topic/<id>/ 已归档为正式日记（longform），保持广播摘要 + 日记引用，不把长文灌进广播；
+  // 2) 未命中截断广播（或孤儿详情 / 未截断 topic）的 broadcast.item 保持 rawOnlyCaptures；
+  // 3) 已由详情补全的广播再遇列表截断卡片时以 omitted_fields 继承全文，防止修订乒乓。
+  /** @type {Map<string, Set<string>>} `${owner}:${topicId}` → 截断广播 sid 集合 */
+  const truncatedByOwnerTopic = new Map();
+  for (const patch of broadcastTimelinePatches) {
+    if (!patch.topicId || longform.has(`note:${patch.topicId}`)) continue;
+    const key = `${patch.owner}:${patch.topicId}`;
+    let set = truncatedByOwnerTopic.get(key);
+    if (!set) { set = new Set(); truncatedByOwnerTopic.set(key, set); }
+    set.add(patch.sid);
+  }
+  const broadcastEvents = [...broadcastTimelinePatches];
+  for (const dp of broadcastDetailPatches) {
+    const sids = truncatedByOwnerTopic.get(`${dp.owner}:${dp.topicId}`);
+    if (!sids || sids.size === 0) {
+      stats.rawOnlyCaptures.push({ capture_id: dp.row.capture_id, intent: dp.row.intent, verdict: dp.row.verdict,
+        scope: 'detail_html_only' });
+      continue;
+    }
+    stats.observations += 1;
+    for (const sid of sids) {
+      broadcastEvents.push({
+        kind: 'detail',
+        sid,
+        detail: dp.detail,
+        observation: { ...dp.observation },
+        bundleId: dp.bundleId,
+        captureId: dp.captureId,
+      });
+    }
+  }
+  const broadcastKindRank = (k) => (k === 'timeline' ? 0 : 1);
+  broadcastEvents.sort((a, b) => (parseTime(a.observation.observed_at) - parseTime(b.observation.observed_at))
+    || compareText(a.bundleId, b.bundleId)
+    || compareText(a.captureId, b.captureId)
+    || (broadcastKindRank(a.kind) - broadcastKindRank(b.kind)));
+  /** @type {Map<string, string[]>} */
+  const timelineImagesBySid = new Map();
+  /** @type {Map<string, Array<object>>} */
+  const earlyDetailsBySid = new Map();
+  for (const ev of broadcastEvents) {
+    throwIfAborted(opts.signal);
+    if (ev.kind === 'detail') {
+      if (!broadcasts.has(ev.sid)) {
+        let list = earlyDetailsBySid.get(ev.sid);
+        if (!list) { list = []; earlyDetailsBySid.set(ev.sid, list); }
+        list.push(ev);
+        continue;
+      }
+      applyBroadcastDetail(broadcasts, timelineImagesBySid, {
+        sid: ev.sid, detail: ev.detail, observation: ev.observation, parserVersion,
+      });
+      continue;
+    }
+    if (!broadcasts.has(ev.sid) && earlyDetailsBySid.has(ev.sid)) {
+      const early = earlyDetailsBySid.get(ev.sid);
+      earlyDetailsBySid.delete(ev.sid);
+      seedBroadcastWithEarlyDetails(broadcasts, timelineImagesBySid, {
+        b: ev.b, account: ev.account, early, parserVersion,
+      });
+    }
+    upsertBroadcast(broadcasts, timelineImagesBySid, {
+      b: ev.b, account: ev.account, observation: ev.observation, parserVersion,
+    });
+  }
 
   subjectPatches.sort((a, b) => (parseTime(a.observation.observed_at) - parseTime(b.observation.observed_at))
     || compareText(a.observation.bundle_id, b.observation.bundle_id)
@@ -1088,14 +1201,25 @@ function appendRevision(revisions, { fields, digests, observation, parserVersion
   });
 }
 
-/**
- * 广播：身份是 `data-sid`，实测 100% 有，所以没有退化层。
- *
- * **它应当永远只有一条修订。** 广播发布后不可编辑——多出第二条修订不是「用户改了」，
- * 是抽取器或页面变了，值得去看。这一点与标记正好相反：标记有多条修订是正常的。
- */
-function upsertBroadcast(store, { b, account, observation, parserVersion }) {
-  const fields = {
+const BROADCAST_DETAIL_OMITTED = [
+  'posted_at', 'action', 'action_parts', 'visibility', 'status',
+  'rating', 'target_type', 'target_id', 'target_title', 'full_text_url',
+];
+
+function mergeUniqueStrings(a, b) {
+  const out = [];
+  const seen = new Set();
+  for (const item of [...(a ?? []), ...(b ?? [])]) {
+    if (typeof item === 'string' && item && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function broadcastTimelineFields(b) {
+  return {
     posted_at: b.postedAt
       ? { raw: b.postedAt, iso: b.postedAt.replace(' ', 'T') + '+08:00', precision: 'second', timezone_assumption: 'Asia/Shanghai' }
       : null,
@@ -1131,13 +1255,47 @@ function upsertBroadcast(store, { b, account, observation, parserVersion }) {
     // 正文是不是被豆瓣截断了。**不记的话档案存着半截正文却不说**，
     // 读者无从分辨——与「浏览计数进正文」同一类错：不报错，只是说假话。
     text_truncated: Boolean(b.fullTextUrl),
-    // 全文在哪。实测那两条都指向一篇日记，而两篇日记的全文早就在档案里了——
-    // 所以这不是缺数据，是缺一个指针。
+    // 全文在哪。正式日记指向 longform.ndjson；未入日记列表的 personal-topic 长广播
+    // 由经核验的 broadcast.item 补全正文后仍保留此字段作溯源。
     full_text_url: b.fullTextUrl ?? null,
   };
-  const digests = digestAll(fields);
+}
 
+function broadcastDetailOmitted(detail) {
+  const omitted = [...BROADCAST_DETAIL_OMITTED];
+  if (!detail.hasTitle) omitted.push('title');
+  if (detail.text === null) omitted.push('text', 'text_parts');
+  return omitted;
+}
+
+/**
+ * 广播：身份是 `data-sid`，实测 100% 有，所以没有退化层。
+ *
+ * 普通 status 发布后不可编辑；但 personal-topic 长广播可编辑且列表页会被截断，
+ * 经核验的 `broadcast.item` 详情合入后，`text_truncated` 置为 `false`，后续
+ * 再次看到列表页截断卡片时以 `omitted_fields` 继承全文与内嵌图，避免修订乒乓。
+ */
+function upsertBroadcast(store, timelineImages, { b, account, observation, parserVersion }) {
+  timelineImages.set(b.sid, b.images);
+  const fields = broadcastTimelineFields(b);
   let rec = store.get(b.sid);
+  const prior = rec?.revisions?.at(-1);
+  const obs = { ...observation };
+
+  if (prior && prior.fields.text_truncated === false && Boolean(b.fullTextUrl)) {
+    const omitted = ['text', 'text_parts', 'text_truncated'];
+    const mergedImages = mergeUniqueStrings(prior.fields.images, b.images);
+    if (mergedImages.length !== b.images.length || mergedImages.some((u, i) => u !== b.images[i])) {
+      omitted.push('images');
+    }
+    fields.text = prior.fields.text;
+    fields.text_parts = prior.fields.text_parts;
+    fields.text_truncated = false;
+    fields.images = mergedImages;
+    obs.omitted_fields = omitted;
+  }
+
+  const digests = digestAll(fields);
   if (!rec) {
     rec = {
       canonical_version: CANONICAL_VERSION,
@@ -1149,7 +1307,59 @@ function upsertBroadcast(store, { b, account, observation, parserVersion }) {
     };
     store.set(b.sid, rec);
   }
-  appendRevision(rec.revisions, { fields, digests, observation, parserVersion });
+  appendRevision(rec.revisions, { fields, digests, observation: obs, parserVersion });
+}
+
+function applyBroadcastDetail(store, timelineImages, { sid, detail, observation, parserVersion }) {
+  const rec = store.get(sid);
+  const prior = rec?.revisions?.at(-1);
+  if (!rec || !prior) return;
+
+  const fields = {
+    ...prior.fields,
+    title: detail.hasTitle ? detail.title : prior.fields.title,
+    text: detail.text !== null ? detail.text : prior.fields.text,
+    text_parts: detail.text !== null ? detail.textParts : prior.fields.text_parts,
+    images: mergeUniqueStrings(timelineImages.get(sid) ?? [], detail.images),
+    text_truncated: false,
+  };
+  const digests = digestAll(fields);
+  const obs = { ...observation, omitted_fields: broadcastDetailOmitted(detail) };
+  appendRevision(rec.revisions, { fields, digests, observation: obs, parserVersion });
+}
+
+function seedBroadcastWithEarlyDetails(store, timelineImages, { b, account, early, parserVersion }) {
+  timelineImages.set(b.sid, b.images);
+  const rec = {
+    canonical_version: CANONICAL_VERSION,
+    identity_layer: 'upstream_id',
+    upstream_id: b.sid,
+    account: canonicalAccount(account),
+    url: b.url,
+    revisions: [],
+  };
+  store.set(b.sid, rec);
+  const base = broadcastTimelineFields(b);
+  const first = early[0];
+  const fields = {
+    ...base,
+    title: first.detail.hasTitle ? first.detail.title : base.title,
+    text: first.detail.text !== null ? first.detail.text : base.text,
+    text_parts: first.detail.text !== null ? first.detail.textParts : base.text_parts,
+    images: mergeUniqueStrings(b.images, first.detail.images),
+    text_truncated: false,
+  };
+  appendRevision(rec.revisions, {
+    fields,
+    digests: digestAll(fields),
+    observation: { ...first.observation, omitted_fields: broadcastDetailOmitted(first.detail) },
+    parserVersion,
+  });
+  for (const next of early.slice(1)) {
+    applyBroadcastDetail(store, timelineImages, {
+      sid: b.sid, detail: next.detail, observation: next.observation, parserVersion,
+    });
+  }
 }
 
 /**
