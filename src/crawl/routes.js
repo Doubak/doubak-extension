@@ -120,6 +120,7 @@ export function buildRoutes({
   includeCatalog = true,
   includeCovers = includeCatalog,
   visibility = 'self',
+  operatorMode = 'authenticated',
   broadcastReplySnapshot = false,
 }) {
   if (!username) throw new Error('缺少 username');
@@ -179,12 +180,34 @@ export function buildRoutes({
     note: '发布后不可编辑、可静默删除、最时间敏感。每页条数不固定（实测 20/21/22）',
   });
 
-  if (broadcastReplySnapshot && visibility === 'self') {
-    for (const [key, surface] of [['broadcast.item', 'html'], ['broadcast.comments_snapshot', 'api']]) {
-      routes.push({ key, intent: key, kind: 'data', surface, withCk: false,
-        priority: PRIORITY.LONGFORM + 5, source: 'archive', enumeration: 'bounded',
-        safetyNet: 'contiguity', ordered: false });
-    }
+  if (operatorMode === 'authenticated') {
+    routes.push({
+      key: 'broadcast.item',
+      intent: 'broadcast.item',
+      kind: 'data',
+      surface: 'html',
+      withCk: false,
+      priority: PRIORITY.LONGFORM + 5,
+      source: 'archive',
+      enumeration: 'bounded',
+      safetyNet: 'contiguity',
+      ordered: false,
+      note: '个人 topic 长广播全文详情页（及本人回复快照开启时的 status 详情页）；匿名视角不可访问',
+    });
+  }
+  if (broadcastReplySnapshot && visibility === 'self' && operatorMode === 'authenticated') {
+    routes.push({
+      key: 'broadcast.comments_snapshot',
+      intent: 'broadcast.comments_snapshot',
+      kind: 'data',
+      surface: 'api',
+      withCk: false,
+      priority: PRIORITY.LONGFORM + 5,
+      source: 'archive',
+      enumeration: 'bounded',
+      safetyNet: 'contiguity',
+      ordered: false,
+    });
   }
 
   // ── 广播里用户自己上传的图

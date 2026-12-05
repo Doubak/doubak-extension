@@ -1,4 +1,7 @@
-import { assertSnapshotScope, assertSnapshotRequest, snapshotRoute, snapshotQueueKey, dedupeSnapshotFrontier } from './broadcast-snapshots.js';
+import {
+  assertSnapshotScope, assertSnapshotRequest, isBroadcastTaskAuthorized,
+  editableSnapshotDetail, snapshotRoute, snapshotQueueKey, dedupeSnapshotFrontier, DETAIL,
+} from './broadcast-snapshots.js';
 /**
  * 一次抓取的编排：开始、分批推进、收尾。
  *
@@ -305,7 +308,7 @@ export class CrawlRunner {
     knownSubjectUrlKeys = null, refreshSubjectUrls = null, backlogAssets = null,
     knownLongformUrlKeys = null, refreshLongform = null, knownAssetUrlKeys = null,
     mode = null, broadcastReplySnapshot = false, resolveSnapshots = null,
-    targetInput = null, targetUserId = null, includeCovers,
+    resolveTruncatedTopics = null, targetInput = null, targetUserId = null, includeCovers,
   }) {
     if (this._run || await this._runStore.getCurrentRun()) throw new Error('已有抓取在进行中，请先继续或中止原任务');
 
@@ -427,7 +430,10 @@ export class CrawlRunner {
       now: this._now,
     });
 
-    let routeDefs = buildRoutes({ username, mediums, includeCatalog, includeCovers, visibility: runContext.visibility, broadcastReplySnapshot });
+    let routeDefs = buildRoutes({
+      username, mediums, includeCatalog, includeCovers,
+      visibility: runContext.visibility, operatorMode: runContext.operatorMode, broadcastReplySnapshot,
+    });
     if (onlyRoutes?.length) {
       const want = new Set(onlyRoutes);
       routeDefs = routeDefs.filter((r) => want.has(r.key));
@@ -587,6 +593,7 @@ export class CrawlRunner {
       frontier, transport, writer, session, pacer, routes,
       floors: floors ?? new Map(),
       floorSources: floorSources ?? new Map(),
+      knownLongformUrlKeys,
       onEvent: this._emit,
       bypassGates,
     });
@@ -594,6 +601,10 @@ export class CrawlRunner {
     if (broadcastReplySnapshot && resolveSnapshots && mode !== CRAWL_MODES.FULL) {
       try { loop.enqueueBroadcastSnapshots(await resolveSnapshots(account)); }
       catch (err) { this._emit({ type: 'incremental_degraded', part: 'broadcast_snapshots', message: String(err.message) }); }
+    }
+    if (runContext.operatorMode === 'authenticated' && resolveTruncatedTopics && mode !== CRAWL_MODES.FULL) {
+      try { loop.enqueueTruncatedTopics(await resolveTruncatedTopics(account)); }
+      catch (err) { this._emit({ type: 'incremental_degraded', part: 'broadcast_truncated_topics', message: String(err.message) }); }
     }
 
     this._run = {
@@ -743,13 +754,18 @@ export class CrawlRunner {
       mediums: runContext.options.mediums ?? undefined, username: runContext.account.username };
     const broadcastReplySnapshot = runContext.options?.broadcastReplySnapshot ?? false;
     assertSnapshotScope(broadcastReplySnapshot, runContext);
-    if (!broadcastReplySnapshot && (cp.frontier ?? []).some(it => snapshotRoute(it.route_key))) {
-      throw new Error('断点包含未授权的广播回复快照任务');
-    }
     for (const it of cp.frontier ?? []) if (snapshotRoute(it.route_key)) {
+      if (!isBroadcastTaskAuthorized(it.route_key, it.url, {
+        visibility: runContext.visibility,
+        operatorMode: runContext.operatorMode,
+        broadcastReplySnapshot,
+      })) {
+        throw new Error('断点包含未授权的广播回复快照任务');
+      }
       assertSnapshotRequest(it.route_key, it.url, runContext.account);
     }
     let restoredSnapshots = null;
+    let restoredTruncatedTopics = null;
     const { recoverBundle } = await import('../bundle/recovery.js');
 
     // 先把磁盘修回自洽：崩溃可能留下撕裂的段尾或半行 index。
@@ -783,6 +799,7 @@ export class CrawlRunner {
         knownLongformUrlKeys = knownLongformUrlKeys ?? inc.knownLongformUrlKeys;
         knownAssetUrlKeys = knownAssetUrlKeys ?? inc.knownAssetUrlKeys;
         restoredSnapshots = inc.broadcastSnapshots ?? null;
+        restoredTruncatedTopics = inc.truncatedTopics ?? null;
       } catch (err) {
         this._emit({ type: 'incremental_degraded', part: 'known_captures', message: String(err?.message ?? err) });
       }
@@ -831,6 +848,7 @@ export class CrawlRunner {
       includeCatalog: pointer.includeCatalog ?? true,
       includeCovers: pointer.includeCovers ?? true,
       visibility: runContext.visibility,
+      operatorMode: runContext.operatorMode,
       broadcastReplySnapshot,
     });
     if (pointer.onlyRoutes?.length) routeDefs = routeDefs.filter((r) => pointer.onlyRoutes.includes(r.key));
@@ -877,6 +895,7 @@ export class CrawlRunner {
     frontier.markCaptured((repair.captures ?? []).filter(c => snapshotRoute(c.routeKey))
       .map(c => snapshotQueueKey(c.routeKey, c.url, runContext.account)));
     frontier.markCaptured(restoredSnapshots?.known ?? []);
+    frontier.markCaptured(restoredTruncatedTopics?.known ?? []);
     if (knownSubjectUrlKeys?.length) {
       frontier.markCaptured(knownSubjectUrlKeys);
       this._emit({ type: 'subjects_skipped', count: knownSubjectUrlKeys.length });
@@ -1005,6 +1024,7 @@ export class CrawlRunner {
       // **连续性证明要接回来。** 不接的话，收尾时每条路线都会被记成「aborted」——
       // 而它可能一次都没被打断过。规范 §7.1。
       savedStates: Object.fromEntries((cp.routes ?? []).map((r) => [r.route_key, r])),
+      knownLongformUrlKeys,
     });
     for (const row of deniedAfterCheckpoint) {
       const state = loop.stateFor(row.route_key);
@@ -1028,7 +1048,20 @@ export class CrawlRunner {
         { bodyText: saved.bodyText, finalUrl: profileRow.final_url ?? profileRow.url }, profileRow.capture_id);
     }
 
+    // Re-derive embedded images offline for personal-topic broadcast.item captures
+    // committed after the last checkpoint so crashes never drop detail images.
+    if (routes.has('asset.longform_embed')) {
+      for (const row of restoredRows) {
+        if (row.route_key !== DETAIL || row.surface !== 'html' || row.verdict !== 'ok') continue;
+        if (parseCaptureId(row.capture_id).seq <= checkpointSeq) continue;
+        try { if (!editableSnapshotDetail(row.url)) continue; } catch { continue; }
+        const saved = await restoredReader.readEntry(row);
+        loop._enqueueEmbeddedImages({ routeKey: DETAIL, url: row.url }, { bodyText: saved.bodyText }, row.capture_id);
+      }
+    }
+
     loop.enqueueBroadcastSnapshots(restoredSnapshots ?? {});
+    loop.enqueueTruncatedTopics(restoredTruncatedTopics ?? {});
     for (const c of repair.captures ?? []) if (snapshotRoute(c.routeKey)) {
       loop.resolveBroadcastSnapshotGaps(c.routeKey, c.url);
     }

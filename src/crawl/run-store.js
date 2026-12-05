@@ -38,6 +38,7 @@ export function checkpointFailures(cp) {
   if (!Array.isArray(cp?.frontier)) return null;
   const routes = new Map(buildRoutes({ username: cp.run_context?.account?.username ?? 'unknown',
     visibility: cp.run_context?.visibility ?? 'self',
+    operatorMode: cp.run_context?.operatorMode ?? cp.run_context?.operator_mode ?? 'authenticated',
     broadcastReplySnapshot: cp.run_context?.options?.broadcastReplySnapshot ?? false })
     .map(route => [route.key, route]));
   return cp.frontier.filter(it => it.state === 'failed').map(it => {

@@ -28,6 +28,27 @@ export function assertSnapshotScope(enabled, context) {
   }
 }
 
+/**
+ * 判断一条广播详情/回复快照任务在当前视角与开关下是否获得授权。
+ * - `broadcast.comments_snapshot` 与 `/people/<uid>/status/<sid>/` 详情页严格限定在
+ *   `self + authenticated + broadcastReplySnapshot === true`。
+ * - personal-topic（`/topic/<id>/`）详情页在任意 `operatorMode === 'authenticated'`
+ *   下允许（含本人视角与公开登录视角），独立于 `broadcastReplySnapshot`。
+ */
+export function isBroadcastTaskAuthorized(routeKey, rawUrl, {
+  visibility = 'self',
+  operatorMode = 'authenticated',
+  broadcastReplySnapshot = false,
+} = {}) {
+  if (!snapshotRoute(routeKey)) return true;
+  if (operatorMode !== 'authenticated') return false;
+  if (routeKey === COMMENTS) return visibility === 'self' && broadcastReplySnapshot === true;
+  try {
+    if (editableSnapshotDetail(rawUrl)) return true;
+  } catch { return false; }
+  return visibility === 'self' && broadcastReplySnapshot === true;
+}
+
 /** Validate even restored or injected tasks before any network request. */
 export function assertSnapshotRequest(routeKey, rawUrl, account) {
   const url = new URL(rawUrl);
@@ -125,6 +146,29 @@ function wrappers(html) {
   return result;
 }
 
+function sliceBalancedJsonObject(str, openAt) {
+  if (str[openAt] !== '{') return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = openAt; i < str.length; i += 1) {
+    const ch = str[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; continue; }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return str.slice(openAt, i + 1);
+    }
+  }
+  return null;
+}
+
 /** Read the measured server-rendered configuration as data; never evaluate JS. */
 function personalTopicIdentity(html) {
   const scripts = [...html.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)]
@@ -134,14 +178,19 @@ function personalTopicIdentity(html) {
   if (!/^\s*var\s+FRODO_API_PREFIX\s*=\s*['"]https:\/\/m\.douban\.com\/rexxar['"];\s*$/m.test(config)
     || !/^\s*['"]service['"]\s*:\s*['"]group['"],\s*$/m.test(config)
     || !/^\s*['"]comments['"]\s*:\s*FRODO_API_PREFIX\s*\+\s*['"]\/api\/v2\/group\/topic\/:topic_id\/comments['"],\s*$/m.test(config)) return null;
-  // author is one JSON object on its own line in the successful saved page.
+  // author may be a single-line or multi-line JSON object in measured pages.
   // target is a JS literal with an id first. Do not read user.id (the viewer).
-  const authors = [...config.matchAll(/^\s*['"]author['"]\s*:\s*(\{[^\r\n]*\}),\s*$/gm)];
+  const authorStarts = [...config.matchAll(/^\s*['"]author['"]\s*:\s*(?=\{)/gm)];
   const targets = [...config.matchAll(/^\s*['"]target['"]\s*:\s*\{\s*['"]id['"]\s*:\s*['"]([1-9]\d*)['"]/gm)];
-  if (authors.length !== 1 || targets.length !== 1) return null;
+  if (authorStarts.length !== 1 || targets.length !== 1) return null;
+  const braceAt = authorStarts[0].index + authorStarts[0][0].length;
+  const rawAuthor = sliceBalancedJsonObject(config, braceAt);
+  if (!rawAuthor || !/^\s*(?:,|\r?\n|\})/.test(config.slice(braceAt + rawAuthor.length))) return null;
   try {
-    const author = JSON.parse(authors[0][1]);
-    return /^[1-9]\d*$/.test(author.id ?? '') ? { ownerUserId: author.id, topicId: targets[0][1] } : null;
+    const author = JSON.parse(rawAuthor);
+    return typeof author?.id === 'string' && /^[1-9]\d*$/.test(author.id)
+      ? { ownerUserId: author.id, topicId: targets[0][1] }
+      : null;
   } catch { return null; }
 }
 
@@ -287,4 +336,105 @@ export async function snapshotBacklog({ sources, account, mode, onWarn = () => {
     }
   }
   return { items, known: [...known], unresolved: dedupeSnapshotGaps(unresolved) };
+}
+
+/**
+ * 从广播时间线 HTML 中找出被豆瓣截断的 personal-topic 长广播（`/topic/<id>/`）。
+ *
+ * 判据均为结构性：
+ * - 顶层 `status-wrapper` 归属目标账号（`data-uid === ownerUserId`）且有合法 `data-sid`；
+ * - `data-atype="topic"`、`data-subtype="personal"`、`data-aid="<topicId>"`；
+ * - 排除正式日记卡片（`data-atypecn="日记"`，由 `note.list` → `note.item` 负责）；
+ * - `<blockquote>` 末尾存在 `<a href="...">（全文）</a></p>` 且解码后的 URL 精确指向本条的 `/topic/<aid>/`。
+ */
+export function extractTruncatedTopics(html, { ownerUserId }) {
+  if (!/^[1-9]\d*$/.test(ownerUserId ?? '')) throw new Error('需要目标数字 UID');
+  const candidates = new Map();
+  for (const root of wrappers(html)) {
+    const sid = attr(root.opening, 'data-sid');
+    const aid = attr(root.opening, 'data-aid');
+    if (attr(root.opening, 'data-uid') !== ownerUserId || !/^[1-9]\d*$/.test(sid ?? '')) continue;
+    if (attr(root.opening, 'data-atype') !== 'topic'
+      || attr(root.opening, 'data-subtype') !== 'personal'
+      || !/^[1-9]\d*$/.test(aid ?? '')) continue;
+    if (attr(root.opening, 'data-atypecn') === '日记') continue;
+    const blockquote = /<blockquote[^>]*>([\s\S]*?)<\/blockquote>/i.exec(root.html)?.[1];
+    if (!blockquote) continue;
+    const link = /<a\s[^>]*href=(["'])([^"']+)\1[^>]*>（全文）<\/a>\s*<\/p>/i.exec(blockquote);
+    if (!link) continue;
+    let url;
+    try { url = new URL(decodeEntities(link[2]), 'https://www.douban.com/'); } catch { continue; }
+    const topic = TOPIC_PATH.exec(url.pathname);
+    if (url.origin !== 'https://www.douban.com' || !topic || topic[1] !== aid
+      || url.username || url.password || url.searchParams.has('ck')
+      || new URL(urlKey(url.href)).search !== '') continue;
+    candidates.set(`topic:${aid}`, { sid, topicId: aid, detailUrl: url.href });
+  }
+  return { candidates: [...candidates.values()] };
+}
+
+export function truncatedTopicTasks(html, account, parentCaptureId, referer) {
+  const { candidates } = extractTruncatedTopics(html, { ownerUserId: account.userId });
+  return {
+    items: candidates.map(c => ({
+      routeKey: DETAIL,
+      url: c.detailUrl,
+      parentCaptureId,
+      referer,
+    })),
+  };
+}
+
+/**
+ * 扫描历史已捕获的 `broadcast.timeline` 列表，补抓尚未拥有 `broadcast.item` 全文的截断长广播。
+ * - 独立于 `broadcastReplySnapshot` 开关与水位线；
+ * - 仅在 `operatorMode === 'authenticated'` 且非 `full` 模式运行；
+ * - 跳过已作为 `note.item` 归档的 `/topic/<id>/` 正式日记；
+ * - `incremental` 跳过已有 `broadcast.item`；`refresh-editable` 会重抓可编辑的 personal topic。
+ */
+export async function truncatedTopicBacklog({
+  sources,
+  account,
+  mode,
+  operatorMode = 'authenticated',
+  onWarn = () => {},
+}) {
+  if (mode === 'full' || operatorMode !== 'authenticated') return { items: [], known: [] };
+  const known = new Set();
+  const knownNoteTopics = new Set();
+  for (const { rows } of sources) for (const row of rows) {
+    if (row.verdict !== 'ok') continue;
+    if (row.route_key === 'note.item') {
+      try {
+        const u = new URL(row.url);
+        const topic = u.origin === 'https://www.douban.com' ? TOPIC_PATH.exec(u.pathname) : null;
+        if (topic) knownNoteTopics.add(topic[1]);
+      } catch {}
+      continue;
+    }
+    if (row.route_key === DETAIL) {
+      try {
+        if (!editableSnapshotDetail(row.url)) continue;
+        const key = snapshotQueueKey(DETAIL, row.url, account);
+        if (mode !== 'refresh-editable') known.add(key);
+      } catch (error) {
+        onWarn({ type: 'backlog_unreadable', captureId: row.capture_id, error: String(error) });
+      }
+    }
+  }
+  const seen = new Set(known);
+  const items = [];
+  for (const { rows, readPayload } of sources) for (const row of rows) {
+    if (row.route_key !== 'broadcast.timeline' || row.verdict !== 'ok') continue;
+    let parsed;
+    try { parsed = truncatedTopicTasks(await readPayload(row), account, row.capture_id, row.url); }
+    catch (error) { onWarn({ type: 'backlog_unreadable', captureId: row.capture_id, error: String(error) }); continue; }
+    for (const item of parsed.items) {
+      const topicId = TOPIC_PATH.exec(new URL(item.url).pathname)?.[1];
+      if (topicId && knownNoteTopics.has(topicId)) continue;
+      const key = snapshotQueueKey(DETAIL, item.url, account);
+      if (!seen.has(key)) { seen.add(key); items.push(item); }
+    }
+  }
+  return { items, known: [...known] };
 }

@@ -298,6 +298,8 @@ export class SessionGuard {
 
   get visibility() { return this._visibility; }
 
+  get operatorMode() { return this._operatorMode; }
+
   /** 已确认的原目标可以离线装载；真正继续仍需权威握手。 */
   bindTarget(account) { this._expected = { ...account }; this._account = { ...account }; }
 

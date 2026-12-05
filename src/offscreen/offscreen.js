@@ -1,4 +1,4 @@
-import { snapshotBacklog } from '../crawl/broadcast-snapshots.js';
+import { snapshotBacklog, truncatedTopicBacklog } from '../crawl/broadcast-snapshots.js';
 /**
  * 抓取的真正执行者。
  *
@@ -260,6 +260,31 @@ async function broadcastSnapshotOptions(account, mode) {
   return snapshotBacklog({ sources, account, mode, onWarn: relayEvent });
 }
 
+// Independent of broadcastReplySnapshot and pickFloors: recover truncated personal-topic
+// full text from historical broadcast lists for any authenticated scope.
+async function truncatedTopicOptions(account, mode) {
+  const operatorMode = account?.operatorMode ?? 'authenticated';
+  if (mode === CRAWL_MODES.FULL || operatorMode !== 'authenticated') return {};
+  const entries = bundlesForAccount(await readChainEntries(), {
+    accountUserId: account.userId,
+    accountUsername: account.username,
+    visibility: account.visibility ?? 'self',
+    operatorMode,
+    operatorUserId: account.operatorUserId ?? (account.visibility === 'public' ? null : account.userId),
+  });
+  const sources = [];
+  for (const entry of entries) {
+    try {
+      const store = new WorkerFileStore({ worker: getOpfsWorker(), dir: bundleDirName(entry.bundleId) });
+      const reader = new BundleReader({ store, bundleId: entry.bundleId });
+      sources.push({ rows: await reader.index(), readPayload: async row => (await reader.readEntry(row)).bodyText });
+    } catch (err) {
+      relayEvent({ type: 'incremental_degraded', part: 'broadcast_truncated_topics', message: String(err.message) });
+    }
+  }
+  return truncatedTopicBacklog({ sources, account, mode, operatorMode, onWarn: relayEvent });
+}
+
 async function readChainEntries() {
   const dirs = await WorkerFileStore.listBundleDirs(getOpfsWorker());
   /** @type {import('../crawl/chain.js').ChainEntry[]} */
@@ -426,8 +451,11 @@ async function resolveKnownCaptures(account, mode = 'incremental') {
     const known = await knownCaptures(mine);
     const refresh = mode === CRAWL_MODES.REFRESH;
     const broadcastSnapshots = account.broadcastReplySnapshot ? await broadcastSnapshotOptions(account, mode) : null;
+    const truncatedTopics = (account?.operatorMode ?? 'authenticated') === 'authenticated'
+      ? await truncatedTopicOptions(account, mode) : null;
     return {
       broadcastSnapshots,
+      truncatedTopics,
       knownSubjectUrlKeys: refresh ? [] : known.subjects,
       knownLongformUrlKeys: refresh ? [] : known.longform.map((x) => x.url),
       knownAssetUrlKeys: known.assets,
@@ -652,6 +680,7 @@ export async function handleOp(msg) {
             mode: msg.mode,
             resolveFloors: (account) => incrementalOptions(account, msg.mode),
             resolveSnapshots: (account) => broadcastSnapshotOptions(account, msg.mode),
+            resolveTruncatedTopics: (account) => truncatedTopicOptions(account, msg.mode),
           });
         });
         return { ok: true, bundleId: started.bundleId, account: started.account };

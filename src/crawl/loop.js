@@ -1,4 +1,8 @@
-import { snapshotRoute, snapshotTasks, snapshotQueueKey, snapshotGapKey, dedupeSnapshotGaps, resolvedSnapshotGap, classifySnapshot, assertSnapshotRequest, COMMENTS, DETAIL } from './broadcast-snapshots.js';
+import {
+  snapshotRoute, snapshotTasks, snapshotQueueKey, snapshotGapKey, dedupeSnapshotGaps,
+  resolvedSnapshotGap, classifySnapshot, assertSnapshotRequest, editableSnapshotDetail,
+  isBroadcastTaskAuthorized, truncatedTopicTasks, COMMENTS, DETAIL,
+} from './broadcast-snapshots.js';
 /**
  * 抓取主循环：把前面各块接成一条能真正跑起来的链路。
  *
@@ -124,7 +128,7 @@ export class CrawlLoop {
   constructor({
     frontier, transport, writer, session, pacer, routes, onEvent, floors,
     bypassGates = false, priorCounts = null, savedStates = null, floorSources = null,
-    sleep, retryBackoffMs = RETRY_BACKOFF_MS,
+    knownLongformUrlKeys = null, sleep, retryBackoffMs = RETRY_BACKOFF_MS,
   }) {
     this._frontier = frontier;
     this._transport = transport;
@@ -135,6 +139,8 @@ export class CrawlLoop {
     this._emit = onEvent ?? (() => {});
     this._sleep = sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this._retryBackoffMs = retryBackoffMs;
+    /** 已知正式长文（note.item 等）的规范化 URL 集合，避免把正式日记重复排入 broadcast.item。 */
+    this._knownNoteUrls = new Set(knownLongformUrlKeys ?? []);
 
     /**
      * 连续多少次网络层错误。用来判定「网络没了」——见 `_handleTransportError`。
@@ -440,6 +446,28 @@ export class CrawlLoop {
     }
   }
 
+  enqueueTruncatedTopics({ items = [], known = [] } = {}) {
+    if (!this._routes.has(DETAIL) || this._session.operatorMode === 'anonymous') return;
+    const target = this._routes.get(DETAIL);
+    this._frontier.markCaptured(known);
+    for (const it of items) {
+      if (it.routeKey !== DETAIL) continue;
+      if (!editableSnapshotDetail(it.url)) continue;
+      if (this._knownNoteUrls.has(urlKey(it.url))) continue;
+      this._frontier.enqueue({
+        url: it.url,
+        urlKey: snapshotQueueKey(DETAIL, it.url, this._session.account),
+        routeKey: DETAIL,
+        intent: target.intent,
+        enqueuedBy: it.parentCaptureId ?? null,
+        referer: it.referer,
+        priority: target.priority,
+        ordered: false,
+        gatedBy: null,
+      });
+    }
+  }
+
   resolveBroadcastSnapshotGaps(routeKey, capturedUrl) {
     if (!snapshotRoute(routeKey) || !this._routes.has(routeKey)) return 0;
     const state = this.stateFor(routeKey);
@@ -451,10 +479,16 @@ export class CrawlLoop {
   async _fetchOne(item) {
     const route = this._routes.get(item.routeKey) ?? {};
     const profile = profileForRoute(item.routeKey);
-    if (snapshotRoute(item.routeKey) && (!this._routes.has(item.routeKey) || this._session.visibility === 'public')) {
-      throw new Error('广播回复快照不在本次已确认范围内');
+    if (snapshotRoute(item.routeKey)) {
+      if (!this._routes.has(item.routeKey) || !isBroadcastTaskAuthorized(item.routeKey, item.url, {
+        visibility: this._session.visibility ?? 'self',
+        operatorMode: this._session.operatorMode ?? 'authenticated',
+        broadcastReplySnapshot: this._routes.has(COMMENTS),
+      })) {
+        throw new Error('广播回复快照不在本次已确认范围内');
+      }
+      assertSnapshotRequest(item.routeKey, item.url, this._session.account);
     }
-    if (snapshotRoute(item.routeKey)) assertSnapshotRequest(item.routeKey, item.url, this._session.account);
     // 每次取页重新按运行范围判断，旧 checkpoint 排队的作品页也不能继承 Cookie。
     const accountAvatar = item.routeKey === 'asset.account_avatar';
     const anonymousCatalog = this._session.visibility === 'public' && route.kind === 'catalog';
@@ -805,6 +839,9 @@ export class CrawlLoop {
       if (item.routeKey === 'broadcast.timeline' && this._routes.has(COMMENTS)) {
         this.enqueueBroadcastSnapshots(snapshotTasks(res.bodyText, this._session.account, written.captureId, item.url));
       }
+      if (item.routeKey === 'broadcast.timeline' && this._routes.has(DETAIL) && this._session.operatorMode !== 'anonymous') {
+        this.enqueueTruncatedTopics(truncatedTopicTasks(res.bodyText, this._session.account, written.captureId, item.url));
+      }
       this._enqueueAlbumPhotos(item, res, written.captureId);
       this._enqueueGroupIcons(item, res, written.captureId);
       this.enqueueAccountAvatar(item, res, written.captureId);
@@ -1070,9 +1107,11 @@ export class CrawlLoop {
 
     let enqueued = 0;
     for (const url of extractDetailLinks(res.bodyText, profileForRoute(item.routeKey))) {
+      const key = urlKey(url);
+      if (targetKey === 'note.item') this._knownNoteUrls.add(key);
       const ok = this._frontier.enqueue({
         url,
-        urlKey: urlKey(url),
+        urlKey: key,
         routeKey: targetKey,
         intent: target.intent,
         enqueuedBy: captureId,
@@ -1106,7 +1145,9 @@ export class CrawlLoop {
    * @param {object} item @param {object} res @param {string} captureId
    */
   _enqueueEmbeddedImages(item, res, captureId) {
-    if (item.routeKey !== 'note.item' && item.routeKey !== 'review.item' && item.routeKey !== 'group.item') return;
+    const isPersonalTopicDetail = item.routeKey === DETAIL && editableSnapshotDetail(item.url);
+    if (item.routeKey !== 'note.item' && item.routeKey !== 'review.item'
+      && item.routeKey !== 'group.item' && !isPersonalTopicDetail) return;
     const target = this._routes.get('asset.longform_embed');
     if (!target) return;
 
