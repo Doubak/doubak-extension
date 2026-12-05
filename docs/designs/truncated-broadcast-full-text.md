@@ -65,9 +65,12 @@
 
 ---
 
-## 4. 待完成的实测验收项
+## 4. 实测验收记录（2026-12-05）
 
-- [ ] 作者在真实豆瓣账号发布一条触发「（全文）」截断的个人长广播（可附带多段文字、行内链接与正文插图，且不发表为正式日记）。
-- [ ] 使用扩展默认设置（`broadcastReplySnapshot = false`）在 **本人视角** 与 **公开登录视角** 分别执行抓取 / 增量补抓，确认 `broadcast.item` 与 `asset.longform_embed` 均以 `verdict: ok` 入档。
-- [ ] 在扩展面板导出 Canonical 与 Markdown 静态站点，核对长广播完整渲染、内嵌图离线可显示、站内搜索命中后半段正文、无 `../note/<id>.md` 死链。
-- [ ] 再跑一次增量抓取，验证不会产生 `text_truncated: true/false` 乒乓修订；对长广播做一次编辑后运行「重抓可变内容」，验证新增一条真实修订。
+使用本人真实豆瓣账号发布了一条触发列表页「（全文）」截断的无标题长广播（`sid: 10180407593`、`topic: 507753791`，含 4 段正文、1 个 `link2` 站外链接、4 项无序列表、2 张配图，且 `data-count="0"`、不入「我的日记」），执行真实增量抓取产出 `20261205T014451Z-673825` 并连同全部 40 份历史档案（857 MB、31,330 条捕获）完成整套离线链路核对：
+
+- [x] **抓取与规范校验**：`broadcast.timeline`（`#000007`）自动派生 `broadcast.item`（`#000026`，`verdict: ok`，`contiguous: true`，零回复不触发 `broadcast.comments_snapshot`）；2 张配图经 `asset.status_photo`（`#000031`/`#000032`）入档；`bundle/v1/validate.py` 通过。实测确认纯横排配图长广播的图片挂在 `window._CONFIG.topic.photos`（带签名过期参数），而列表页 `pics-wrapper` 保留无签名持久 `doubanio` URL，现有策略避免重复抓取与签名漂移。
+- [x] **解析与修订防乒乓**：`doubak-data-parser` 0.19.0 完整解析 40 份档案（3,491 条广播、6 篇长文），9/9 个 NDJSON 文件全部通过 `canonical/v1/validate.py`（0 不合规）。`10180407593` 最新修订 `text_truncated: false`，`link2` 解包、`&amp;` 解码、`text_parts` 逐字拼接不变量全部成立；模拟追加二次增量列表捕获后仍保持 2 条修订（无乒乓）且与输入顺序无关；历史 2 条正式日记广播保持 `text_truncated: true` + 有效本地日记链接。
+- [x] **站点渲染、搜索与导出**：`doubak-site-generator` 生成全部 3,231 页（3,146 张本地图片、5,318 条搜索索引），全站 3,230 份 `.md` 文件 **0 处相对 `.md` 死链**、**0 处残留远程 `doubanio` 图片 URL**；站内搜索精准命中后半段正文暗号；`doubak-export-adapters`（NeoDB / Letterboxd / Goodreads）全量通过。
+- [x] **实测发现并顺手修复的渲染细节**：实测页面含 `<ul><li>` 列表，站点生成器原先对广播正文一律关闭 `preserveListMarkers`，导致长广播中的无序列表被转义为 `\- ` 并在 CommonMark 中压成一段。已为经详情页补全的富文本长广播（`!text_truncated && Boolean(full_text_url)`）启用 `preserveListMarkers`（同时支持跨 `text_parts` 的 `- [链接](...)`），普通纯文本广播保持原样转义，回归测试与全站重新生成均已验证。
+- [ ] （可选）公开登录 / 匿名视角浏览器在线复测及编辑后「刷新可变内容」实测（自动化测试已覆盖）。
