@@ -1,7 +1,7 @@
 # 截断长广播（Personal Topic `/topic/<id>/`）全文抓取与归档设计
 
 - 关联 Issue：[Doubak/doubak-extension#37](https://github.com/Doubak/doubak-extension/issues/37)
-- 状态：代码、跨仓规范与自动化测试已落地于各仓库 `main`；待作者发布真实长广播完成在线端到端实测验收后再移入 `done/`。
+- 状态：已实现并完成真实长广播全链路实测验收（纳入 **v1.7.2**，已归档至 `done/`）。
 
 ---
 

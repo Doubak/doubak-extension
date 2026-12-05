@@ -38,12 +38,16 @@ Two things an English-speaking reader should know before installing:
   a background host page and ZIP downloads; Chrome and Edge can write to a chosen folder.
   Safari is not supported. Other browsers need separate verification.
 
-The #35 fix in v1.7.1 stops failed ZIP exports, aborts partial writes, and exposes
-staging usage and cleanup in the Archive tab. Cleanup requires confirming that the download
-has completed or been cancelled. Original archives stay untouched. Browser quota estimates
-cannot guarantee physical disk space; see the [audit](docs/designs/done/export-storage-pressure.md).
+The #37 fix in v1.7.2 automatically captures full text and embedded images for truncated
+personal-topic (`/topic/<id>/`) long broadcasts in any authenticated crawl scope (both self
+and public-authenticated, independent of the opt-in reply-snapshot toggle; skipped in anonymous
+mode), merges verified full text into `broadcasts.ndjson` without revision ping-pong (parser
+0.19.0), preserves rich-text bullet lists, and verifies local longform existence before
+emitting `../note/<id>.md` links. See the [design & live verification record](docs/designs/done/truncated-broadcast-full-text.md)
+and the [v1.7.2 release notes](docs/releases/v1.7.2.md) (Chinese).
 
-See the [v1.7.1 release notes](docs/releases/v1.7.1.md) for changes and verification limits (Chinese).
+Earlier v1.7.1 (#35) fixes for ZIP export staging cleanup and quota handling remain documented
+in [v1.7.1 release notes](docs/releases/v1.7.1.md) and the [audit](docs/designs/done/export-storage-pressure.md).
 
 ## Public archives and multiple accounts
 

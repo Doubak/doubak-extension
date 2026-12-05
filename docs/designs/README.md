@@ -2,7 +2,7 @@
 
 这里存放跨模块／跨仓库的功能设计、实现核对与专题审计。按**当前 main 的实现状态**归档，
 不以 issue 是否关闭、版本是否发布或所有浏览器人工测试是否完成作为唯一判据。
-本次逐项核对：2026-11-13；只有本仓库存在 `docs/designs/`，相关规范与下游实现仍分别维护在兄弟仓库。
+本次逐项核对：2026-12-05；只有本仓库存在 `docs/designs/`，相关规范与下游实现仍分别维护在兄弟仓库。
 
 ## 每个目录存放什么
 
@@ -17,7 +17,6 @@
 
 | 文档 | 当前状态与保留原因 |
 | --- | --- |
-| [截断长广播全文抓取与归档](truncated-broadcast-full-text.md) | **代码已落地、待实测验收**（关联 [#37](https://github.com/Doubak/doubak-extension/issues/37)）。已实现跨仓规范、解析器 0.19.0 防乒乓全文/内嵌图合入、站点长文存在性校验与扩展已登录视角自动补抓（本人与公开登录均独立于 `broadcastReplySnapshot`，匿名不抓）；待真实长广播在线端到端复验后移入 `done/`。 |
 | [公开与第三方账号归档](public-and-third-party-account-archive.md) | **部分实现**（含 [§9 实现覆盖核对与验收记录](public-and-third-party-account-archive.md#9-实现覆盖核对与验收记录)）。目标／操作者隔离、多账号选择、昵称、头像及 CLI 账号分流已落地（见[全流程核对 §7](done/full-flow-and-multi-account-audit-2026-10-17.md#7-改造落地与真实数据验证结果2026-10-17-实施完成)）；软封禁二级探测与抢救流程、推荐小组新路线、完整转播关系、简介／地点／加入日期和第三方转换器新 scope/fidelity 契约仍有缺口。不能因主要抓取功能可用就把整份设计标为完成。 |
 | [定期备份提醒与多本人账号到期巡检](backup-reminder.md) | **待实现**（关联 [#7](https://github.com/Doubak/doubak-extension/issues/7)）。确立纯本地离线到期巡检方案（仅限 `visibility === 'self'` 本人账号、单号独立 Toggler 默认开启、每天最多提醒一次且未处理次日再提醒、跨本人账号登录态防呆提示及 16 项边界情况处置）。 |
 
@@ -25,6 +24,7 @@
 
 | 文档 | 归档依据与范围 |
 | --- | --- |
+| [截断长广播全文抓取与归档](done/truncated-broadcast-full-text.md) | **v1.7.2** 已交付 [#37](https://github.com/Doubak/doubak-extension/issues/37) 完整修复：已登录视角（本人与公开登录，独立于 `broadcastReplySnapshot`）自动抓回截断 personal topic `/topic/<id>/` 全文与正文内嵌图，解析器 0.19.0 时序重放防乒乓合入，站点生成器核验长文存在性并保留富文本列表；已完成真实长广播与 40 份全量档案端到端验收。 |
 | [同系列作品与站内导航](done/subject-series-and-site-navigation.md) | 第一版嵌入配置提取、canonical/1.4 时序重放、站点与扩展 Markdown 导航、兼容测试及 sample 站点重新生成已完成（2026-11-13）；尚无真实静态栏目模板，§8.2 完整入口捕获和 Enricher 衔接保留为后续工作（见正文 §12）。 |
 | [账号头像与站点图标](done/account-avatar-and-site-branding.md) | profile 规范、目标头像捕获、解析修订与离线站点图标已实现；完整个人资料属于上面的公开账号设计待办。 |
 | [头像实现核对](done/account-avatar-implementation-review.md) | 已完成身份、字节来源、图片处理和旧输入兼容核对，含重载后本人／第三方真实采样。 |
