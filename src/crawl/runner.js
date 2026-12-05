@@ -29,7 +29,7 @@ import {
 import { BundleReader } from '../bundle/bundle-reader.js';
 import { avatarQueueKey } from './avatar.js';
 import { BundleWriter } from '../bundle/bundle-writer.js';
-import { CrawlLoop } from './loop.js';
+import { CrawlLoop, assetPriority } from './loop.js';
 import { Frontier } from './frontier.js';
 import { SessionGuard, SessionError, extractAccountHints, detectLoginState } from './session.js';
 import { contextForResume } from './run-context.js';
@@ -579,7 +579,7 @@ export class CrawlRunner {
           referer: it.referer,
           // 叶子：一张图取不到不连累其余的。
           ordered: false,
-          priority: target.priority,
+          priority: assetPriority(target.priority, it.url),
           // **不设 gatedBy。** 它的门是它的来源，而来源已经在档案里了——
           // 再挂一道门只会让它永远等一个跟它无关的闸。
           gatedBy: null,
@@ -920,7 +920,9 @@ export class CrawlRunner {
         intent: it.intent,
         enqueuedBy: it.enqueued_by ?? null,
         ordered: def ? (def.ordered ?? Boolean(def.pagination)) : true,
-        priority: def?.priority ?? 50,
+        priority: def?.surface === 'asset'
+          ? assetPriority(def.priority ?? 50, it.url)
+          : (def?.priority ?? 50),
         gatedBy: it.gated_by ?? null,
         // **原样还原状态与已用次数。**
         //

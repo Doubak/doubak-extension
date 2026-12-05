@@ -31,6 +31,7 @@ import {
 import {
   classifyResponse,
   classifyAsset,
+  isSignedAssetUrl,
   RollingSize,
   profileForRoute,
   extractItemPairs,
@@ -44,6 +45,7 @@ import {
   extractDetailLinks,
   extractPagination,
 } from './classifier.js';
+import { PRIORITY } from './routes.js';
 import { extractProfile, avatarUrl } from '../vendor/parser/extract-profile.js';
 import { inspectAvatar } from '../vendor/site-generator/avatar-image.js';
 import { avatarQueueKey } from './avatar.js';
@@ -119,6 +121,19 @@ export const MAX_CONSECUTIVE_NETWORK_ERRORS = (1 + MAX_NETWORK_RETRIES) * 2;
  * @property {number} failed
  * @property {string | null} stoppedBy  停机原因；null 表示队列跑空
  */
+
+/**
+ * 带时效签名参数（sa_cv/sa_ct）的媒体资产需要紧随来源页面抓取，避免在队列中排队过久过期；
+ * 优先级取 `PRIORITY.LONGFORM - 1`（19），严格低于广播时间线（10），确保不抢占广播优先原则。
+ *
+ * @param {number} routePriority
+ * @param {string} url
+ */
+export function assetPriority(routePriority, url) {
+  return isSignedAssetUrl(url)
+    ? Math.min(routePriority, PRIORITY.LONGFORM - 1)
+    : routePriority;
+}
 
 export class CrawlLoop {
   /**
@@ -747,6 +762,7 @@ export class CrawlLoop {
       // 跟着重定向走完之后的那个才是真正抓到的东西。
       url: res.finalUrl ?? res.requestedUrl,
       verdict: cls.verdict,
+      httpStatus: res.status,
       itemCount: cls.itemCount,
       reasons: cls.reasons,
     });
@@ -1161,7 +1177,7 @@ export class CrawlLoop {
         intent: target.intent,
         enqueuedBy: captureId,
         ordered: false,
-        priority: target.priority,
+        priority: assetPriority(target.priority, url),
         gatedBy: null,
         referer: item.url,
         // 图注是用户写的字，跟着图一起记进 index——它在别处没有第二份。
@@ -1180,7 +1196,7 @@ export class CrawlLoop {
       const urls = new Set([...res.bodyText.matchAll(/<img\b[^>]*\ssrc=(["'])(https:\/\/[^"']+)\1/gi)]
         .map((m) => m[2]).filter((url) => /^https:\/\/[^/]+\.doubanio\.com\/(?:p?view\/(?:subject|photo|drama_subject_poster)|[blsp]pic)\//.test(url)));
       for (const url of urls) this._frontier.enqueue({ url, urlKey: urlKey(url), routeKey: target.key,
-        intent: target.intent, enqueuedBy: captureId, ordered: false, priority: target.priority, referer: item.url });
+        intent: target.intent, enqueuedBy: captureId, ordered: false, priority: assetPriority(target.priority, url), referer: item.url });
       return;
     }
     if (item.routeKey !== 'interest.item') return;
@@ -1207,7 +1223,7 @@ export class CrawlLoop {
       enqueuedBy: captureId,
       // 叶子：一张图取不到不该连累其他图。
       ordered: false,
-      priority: target.priority,
+      priority: assetPriority(target.priority, url),
       // **不设 gatedBy。** 它的门是它的来源：封面只可能从一张已经抓到的详情页上
       // 抽出来，而详情页自己是被门控的。再挂一道门只会让它永远等一个已经开了的闸。
       gatedBy: null,
@@ -1274,7 +1290,7 @@ export class CrawlLoop {
         intent: target.intent,
         enqueuedBy: captureId,
         ordered: false,
-        priority: target.priority,
+        priority: assetPriority(target.priority, url),
         // 与封面同理：它的门就是它的来源——这张图只可能从一页已经抓到的广播里抽出来。
         gatedBy: null,
         referer: item.url,
@@ -1308,7 +1324,7 @@ export class CrawlLoop {
         intent: target.intent,
         enqueuedBy: captureId,
         ordered: false,
-        priority: target.priority,
+        priority: assetPriority(target.priority, url),
         gatedBy: null,
         referer: item.url,
       });
@@ -1354,7 +1370,7 @@ export class CrawlLoop {
         intent: target.intent,
         enqueuedBy: captureId,
         ordered: false,
-        priority: target.priority,
+        priority: assetPriority(target.priority, url),
         gatedBy: null,
         referer: item.url,
       });

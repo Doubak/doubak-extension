@@ -628,10 +628,32 @@ function renderVersions(count) {
 /** 折起来之后最多还是只画这么多行。展开一次画上千行会把这一页卡住。 */
 const BAD_ROWS = 100;
 
-/** 非正常捕获的一行：路线 · 判定 / 网址 + 抓取时刻。 */
+/** 点开异常清单中的任意一行，直接展开「翻看捕获」并读取其原始响应（不受前 500 条列表截断限制）。 */
+function inspectCapture(entry) {
+  if (openPane !== 'captures') {
+    openPane = 'captures';
+    syncCapturesToggle();
+    renderCaptureList();
+  }
+  void showCapture(entry);
+  $('preview')?.scrollIntoView?.({ block: 'nearest' });
+}
+
+/** 非正常捕获的一行：路线 · 判定 / 网址 + 抓取时刻。点击可直接预览原始响应。 */
 function badRow(e) {
   const row = document.createElement('div');
-  row.className = 'cap';
+  row.className = 'cap cap-clickable';
+  row.dataset.id = e.capture_id;
+  row.setAttribute('role', 'button');
+  row.setAttribute('tabindex', '0');
+  row.setAttribute('title', '点击查看原始响应');
+  row.onclick = () => inspectCapture(e);
+  row.onkeydown = (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      inspectCapture(e);
+    }
+  };
   const left = document.createElement('span');
   left.textContent = captureTitle(e, routeName);
   const right = document.createElement('span');
@@ -749,7 +771,7 @@ function renderVanished() {
   if (failed.length) {
     el.append(foldSection({
       title: `有 ${failed.length} 条没能正常抓到（${verdictTally(failed)}）`,
-      why: '这些页面未能正常抓取，其原始响应已存入档案，可在「翻看捕获」中打开查看。'
+      why: '这些条目未能正常抓取，其原始响应已存入档案，点击任意一行即可在「翻看捕获」中打开查看。'
         + '判定为「判不出来」的通常是抽取规则需要校准，重抓无济于事。',
       rows: failed,
     }));
@@ -823,6 +845,39 @@ function renderCaptureList() {
   }
 }
 
+/** 单条异常捕获诊断文本里最多附带多少字符的响应正文，便于人工肉眼检查脱敏后再复制。 */
+const DIAGNOSTIC_BODY_LIMIT = 8_000;
+
+/** 把单条捕获的元数据、过滤后响应头与明文响应片段拼成可自查脱敏的诊断文本。 */
+export function formatCaptureDiagnostic(entry, record) {
+  const lines = [
+    '豆备单条捕获诊断（分享前请先肉眼检查并脱敏 URL、用户名及正文中的敏感信息）',
+    `路线：${entry.route_key ?? '—'}`,
+    `判定：${verdictName(entry)}（${entry.verdict ?? 'unknown'}）`,
+    ...(entry.http_status != null ? [`HTTP 状态：${entry.http_status}`]
+      : record.status ? [`HTTP 状态：${record.status}`] : []),
+    `URL：${entry.url ?? '—'}`,
+    ...(entry.final_url ? [`跟随跳转后：${entry.final_url}`] : []),
+    ...(entry.note ? [`备注：${entry.note}`] : []),
+    `抓取时间：${entry.observed_at ?? '—'}`,
+  ];
+  if (record.headers?.length) {
+    lines.push('', '响应头：');
+    for (const [k, v] of record.headers) lines.push(`${k}: ${v}`);
+  }
+  const ct = (entry.content_type ?? '').toLowerCase();
+  if (!(ct.startsWith('image/') && entry.verdict === 'ok')) {
+    const body = String(record.bodyText ?? '');
+    const clipped = body.length > DIAGNOSTIC_BODY_LIMIT;
+    lines.push(
+      '',
+      clipped ? `响应正文（前 ${DIAGNOSTIC_BODY_LIMIT} 字符，共 ${body.length} 字符）：` : '响应正文：',
+      body.slice(0, DIAGNOSTIC_BODY_LIMIT),
+    );
+  }
+  return lines.join('\n');
+}
+
 /** @param {object} entry */
 async function showCapture(entry) {
   const generation = bundleOpenGeneration;
@@ -845,14 +900,56 @@ async function showCapture(entry) {
       ['URL', entry.url],
       ...(entry.final_url ? [['跟随跳转后', entry.final_url]] : []),
       ['判定', verdictName(entry)],
+      ...(entry.http_status != null ? [['HTTP 状态', String(entry.http_status)]] : []),
+      ...(entry.note ? [['备注', entry.note]] : []),
       ['抓取原因', entry.intent],
       ['保真度', entry.capture_fidelity],
       ['抓取时间', entry.observed_at],
       ['所在段', `${entry.segment} @${entry.offset}+${entry.length}`],
     ]));
 
+    if (entry.verdict !== 'ok') {
+      if (r.headers?.length) {
+        const hdrFold = document.createElement('details');
+        hdrFold.className = 'fold';
+        hdrFold.open = r.headers.length <= 12;
+        const sum = document.createElement('summary');
+        sum.textContent = `响应头（${r.headers.length} 项）`;
+        const hdrPre = document.createElement('pre');
+        hdrPre.textContent = r.headers.map(([k, v]) => `${k}: ${v}`).join('\n');
+        hdrFold.append(sum, hdrPre);
+        el.append(hdrFold);
+      }
+
+      const bar = document.createElement('div');
+      bar.className = 'btn-row';
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'act';
+      copyBtn.textContent = '复制单条诊断（请先检查脱敏）';
+      copyBtn.onclick = async () => {
+        const text = formatCaptureDiagnostic(entry, r);
+        try {
+          await navigator.clipboard.writeText(text);
+          copyBtn.textContent = '已复制 ✔';
+          setTimeout(() => { copyBtn.textContent = '复制单条诊断（请先检查脱敏）'; }, 1500);
+        } catch {
+          let ta = bar.querySelector('textarea');
+          if (!ta) {
+            ta = document.createElement('textarea');
+            ta.rows = 12;
+            ta.className = 'codebox';
+            bar.append(ta);
+          }
+          ta.value = text;
+          ta.select?.();
+        }
+      };
+      bar.append(copyBtn);
+      el.append(bar);
+    }
+
     const ct = (entry.content_type ?? '').toLowerCase();
-    if (ct.startsWith('image/')) {
+    if (ct.startsWith('image/') && entry.verdict === 'ok') {
       // 图片直接显示。用 blob URL，不往 DOM 里塞 data URI。
       const img = document.createElement('img');
       img.src = URL.createObjectURL(new Blob([r.body], { type: entry.content_type }));

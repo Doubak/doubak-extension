@@ -303,6 +303,8 @@ button.act.icon { padding: var(--s2) var(--s2); line-height: 1; min-width: 2em; 
 /* 一行里「左边一段文字 + 右边一个计数」的通用排布。
    不给它的话两段会直接粘在一起，长成 `…/games5 个版本` 这样。 */
 .cap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s1) var(--s3); }
+.cap-clickable { cursor: pointer; padding: var(--s1) var(--s2); border-radius: var(--r1); }
+.cap-clickable:hover { background: var(--bg-alt); }
 .cap > span:first-child { word-break: break-all; min-width: 0; }
 .cap > .v { white-space: nowrap; }
 .cap > div { flex-basis: 100%; }
@@ -329,6 +331,7 @@ button.act.icon { padding: var(--s2) var(--s2); line-height: 1; min-width: 2em; 
 .fields dd { margin: 0; font-size: 12.5px; word-break: break-all; }
 
 #preview { border: 1px solid var(--line); border-radius: var(--r1); padding: var(--s3); max-height: 60vh; overflow: auto; }
+#preview > .btn-row { margin-bottom: var(--s3); }
 #preview pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; margin: 0; }
 #preview img { max-width: 100%; }
 

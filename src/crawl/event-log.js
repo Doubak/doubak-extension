@@ -111,6 +111,12 @@ export function isFetchEvent(e) {
  * @param {string} at  ISO 时间
  */
 export function formatEntry(e, at) {
+  const rareCapture = isRareCapture(e);
+  // 非 ok 的稀疏捕获保留 HTTP 状态码与简短判定依据（纯文本标量，不存响应体），
+  // 方便只贴日志时也能看清触发原因；ok 捕获与普通 error 事件保持原白名单不变。
+  const captureMessage = rareCapture && !e.message && Array.isArray(e.reasons) && e.reasons.length
+    ? String(e.reasons.join('；')).slice(0, 500)
+    : null;
   return {
     at,
     type: e.type,
@@ -118,8 +124,10 @@ export function formatEntry(e, at) {
     ...(e.reason ? { reason: e.reason } : {}),
     ...(e.url ? { url: String(e.url).slice(0, 300) } : {}),
     // 错误信息要留，但要截断——它是排查的主要线索，也是最容易超长的字段。
-    ...(e.message ? { message: String(e.message).slice(0, 500) } : {}),
+    ...(e.message ? { message: String(e.message).slice(0, 500) }
+      : captureMessage ? { message: captureMessage } : {}),
     ...(e.verdict ? { verdict: e.verdict } : {}),
+    ...(rareCapture && typeof e.httpStatus === 'number' ? { httpStatus: e.httpStatus } : {}),
     ...(typeof e.count === 'number' ? { count: e.count } : {}),
     // 增量相关：改名、接着抓了几条路线。这几个是**给人看的**，日志里那一行会据此
     // 补一句人话（见 panel.js 的 `eventNote`）。
@@ -207,7 +215,8 @@ export function formatLogText(rows) {
   const lines = ['豆备抓取日志', `导出时间：${new Date().toISOString()}`, `${rows.length} 条`, ''];
   lines.push('注意：下面含有 URL 与用户名，贴出去之前请自行脱敏。', '');
   for (const r of rows) {
-    const bits = [r.at, r.type, r.routeKey, r.verdict, r.reason, r.url, r.message].filter(Boolean);
+    const status = typeof r.httpStatus === 'number' ? `HTTP ${r.httpStatus}` : null;
+    const bits = [r.at, r.type, r.routeKey, r.verdict, status, r.reason, r.url, r.message].filter(Boolean);
     lines.push(bits.join('  ·  '));
   }
   return lines.join('\n');

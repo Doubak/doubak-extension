@@ -1232,15 +1232,16 @@ export function extractEmbeddedImages(html) {
 
   for (const m of html.matchAll(/<div class="image-container[^"]*">([\s\S]*?)<\/div>\s*<\/div>/g)) {
     const block = m[1];
-    const src = /<img[^>]+src="(https:\/\/[^"]+)"/.exec(block)?.[1];
+    const rawSrc = /<img[^>]+src=(["'])(https:\/\/[^"']+)\1/.exec(block)?.[2];
+    const src = rawSrc ? rawSrc.replace(/&amp;/gi, '&') : null;
     if (!src || !isDoubanioImage(src)) continue;
     urls.add(src);
     // 图注是用户写的字，和正文一样不可替代。这里只带出来给上层记进 index 的 note。
     const cap = /class="image-caption"[^>]*>\s*([^<]+)/.exec(block)?.[1]?.trim();
     if (cap) captions[src] = cap;
   }
-  for (const m of html.matchAll(/<div class="image-wrapper[^"]*">[\s\S]*?<img[^>]+src="(https:\/\/[^"]+)"/g)) {
-    const src = m[1];
+  for (const m of html.matchAll(/<div class="image-wrapper[^"]*">[\s\S]*?<img[^>]+src=(["'])(https:\/\/[^"']+)\1/g)) {
+    const src = m[2].replace(/&amp;/gi, '&');
     if (!isDoubanioImage(src)) continue;
     urls.add(src);
   }
@@ -1452,9 +1453,58 @@ function statusWrappers(html) {
   }));
 }
 
+/** @param {string} hostname */
+function isDoubanSiteHost(hostname) {
+  const h = String(hostname ?? '').toLowerCase().replace(/\.+$/, '');
+  return h === 'douban.com' || h.endsWith('.douban.com');
+}
+
+/**
+ * 是否为带时效签名参数（sa_cv + sa_ct）的 CDN 资产 URL。
+ *
+ * 实测样本：nenya.doubanio.com / nenya3.doubanio.com 上的 group_topic 图片，
+ * 其中 sa_ct 为页面渲染时刻的十六进制 Unix 时间戳（与 _GLOBAL_NAV.SSE_TIMESTAMP 一致），
+ * sa_cv 为对应的签名令牌；签名过期后 CDN 返回 Tengine HTTP 403 Forbidden。
+ *
+ * 不绑定特定图片域名或子域，避免未来豆瓣更换图床域名时判断失效；但明确排除
+ * 主站及风控/登录域（*.douban.com），确保重定向至 sec.douban.com 等站点的请求
+ * 绝不被当作 CDN 签名资产处理。
+ *
+ * @param {string} rawUrl
+ */
+export function isSignedAssetUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:' || !u.hostname || isDoubanSiteHost(u.hostname)) return false;
+    const cv = u.searchParams.get('sa_cv');
+    const ct = u.searchParams.get('sa_ct');
+    return Boolean(cv && /^[A-Za-z0-9_-]{16,128}$/.test(cv) && ct && /^[0-9a-f]{8,16}$/i.test(ct));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * #38 的签名 CDN 资源拒绝页：仅识别带 sa_cv/sa_ct 时效签名且具备 Tengine 403
+ * 正向模板证据的单个媒体拒绝响应，绝不把任意 403 当作局部失败。
+ */
+function isSignedAssetPermissionDenied({ finalUrl, status, contentType, bodyText }) {
+  if (status !== 403) return false;
+  const ct = (contentType ?? '').split(';')[0].trim().toLowerCase();
+  if (!ct.startsWith('text/html')) return false;
+  if (!isSignedAssetUrl(finalUrl)) return false;
+  if (isPowChallenge(finalUrl, bodyText)) return false;
+  const markup = stripScriptAndStyle(bodyText);
+  if (MARKERS.loginTitle.test(markup) || MARKERS.abnormalRequest.test(markup)
+    || MARKERS.captcha.test(markup) || /请登录/i.test(markup)) return false;
+  return /<(?:title|h1)\b[^>]*>\s*403\s+Forbidden\s*<\/(?:title|h1)>/i.test(markup)
+    && /You don't have permission to access the URL on this server\./i.test(markup)
+    && /Powered by Tengine/i.test(markup);
+}
+
 /** @param {string} url 是不是一个 doubanio 上的图片 URL（尺寸参数可以带着） */
 function isDoubanioImage(url) {
-  if (!/^https:\/\/[a-z0-9.]*doubanio\.com\//i.test(url)) return false;
+  if (!/^https:\/\/(?:[a-z0-9-]+\.)*doubanio\.com\//i.test(url)) return false;
   return /\.(jpe?g|png|webp|gif)(\?|$)/i.test(url);
 }
 
@@ -1475,7 +1525,7 @@ const PLACEHOLDER_IMAGE = /\/(cuphead|f)\//i;
  * @param {string} url
  */
 function isCatalogImage(url) {
-  if (!/^https:\/\/[a-z0-9.]*doubanio\.com\//i.test(url)) return false;
+  if (!/^https:\/\/(?:[a-z0-9-]+\.)*doubanio\.com\//i.test(url)) return false;
   // /f/ 是前端静态资源，/cuphead/ 是新版界面的静态资源，/icon/ 是用户头像。
   if (/\/(f|cuphead)\/|\/icon\//i.test(url)) return false;
   return /\.(jpe?g|png|webp|gif)(\?|$)/i.test(url);
@@ -1546,6 +1596,17 @@ function looksLikeImage(b) {
  */
 export function classifyAsset({ finalUrl, status, contentType, byteLength, body, bodyText = '' }) {
   const ct = (contentType ?? '').split(';')[0].trim().toLowerCase();
+
+  if (isSignedAssetPermissionDenied({ finalUrl, status, contentType, bodyText })) {
+    return {
+      verdict: 'denied',
+      reasons: [
+        'CDN 时效签名图片链接（sa_cv/sa_ct）返回 Tengine HTTP 403 Forbidden（签名可能已过期或无权访问）；'
+        + '重试原过期链接通常无效，已记为单条媒体缺口并继续其余抓取。',
+      ],
+      itemCount: null,
+    };
+  }
 
   // 收到网页 → 交给 HTML 那套判定，它认得封锁页与登录页。
   if (ct.startsWith('text/html')) {

@@ -37,7 +37,8 @@ export function renderLog() {
   } else {
     for (const r of logRows) {
       const d = document.createElement('div');
-      const bits = [r.at?.slice(0, 19).replace('T', ' '), r.type, r.routeKey, r.verdict, r.reason, r.url, r.message];
+      const status = typeof r.httpStatus === 'number' ? `HTTP ${r.httpStatus}` : null;
+      const bits = [r.at?.slice(0, 19).replace('T', ' '), r.type, r.routeKey, r.verdict, status, r.reason, r.url, r.message];
       d.textContent = bits.filter(Boolean).join('  ·  ');
       // 少数几种事件用户会问「这是什么」——把人话补一行。其余原样：内部类型名
       // 对排查有用，胡乱翻译反而让人对不上代码。

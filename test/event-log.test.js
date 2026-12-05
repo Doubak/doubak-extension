@@ -136,6 +136,45 @@ describe('一条日志留什么', () => {
     assert.equal(r.url.length, 300);
   });
 
+  test('非 ok 稀疏捕获保留 httpStatus 与截断后的 reasons 摘要，ok 捕获保持精简', () => {
+    const denied = formatEntry({
+      type: 'capture',
+      routeKey: 'asset.longform_embed',
+      url: 'https://nenya3.doubanio.com/view/group_topic/l/public/p1.jpg?sa_cv=0123456789abcdef&sa_ct=6b136ce0',
+      verdict: 'denied',
+      httpStatus: 403,
+      reasons: ['CDN 时效签名图片链接返回 Tengine HTTP 403 Forbidden', 'x'.repeat(600)],
+      bodyText: '<html>should not be stored</html>',
+    }, '2026-12-06T00:00:00Z');
+    assert.equal(denied.httpStatus, 403);
+    assert.match(denied.message, /^CDN 时效签名图片链接返回 Tengine HTTP 403 Forbidden；x+/);
+    assert.equal(denied.message.length, 500);
+    assert.equal('bodyText' in denied, false);
+    assert.equal('reasons' in denied, false);
+
+    const unknown = formatEntry({
+      type: 'capture',
+      routeKey: 'note.item',
+      url: 'https://www.douban.com/note/1/',
+      verdict: null,
+      httpStatus: 200,
+      reasons: ['一个内容区块都没有'],
+    }, '2026-12-06T00:00:01Z');
+    assert.equal(unknown.httpStatus, 200);
+    assert.equal(unknown.message, '一个内容区块都没有');
+
+    const ok = formatEntry({
+      type: 'capture',
+      routeKey: 'broadcast.timeline',
+      url: 'https://www.douban.com/people/x/statuses',
+      verdict: 'ok',
+      httpStatus: 200,
+      reasons: ['应忽略'],
+    }, '2026-12-06T00:00:02Z');
+    assert.equal('httpStatus' in ok, false, '正常抓取日志不额外膨胀');
+    assert.equal('message' in ok, false);
+  });
+
   /**
    * **存进日志再念出来，不许出现 undefined。**
    *
@@ -301,6 +340,22 @@ describe('导出文本', () => {
     const line = text.split('\n').find((l) => l.includes('stopped'));
     assert.match(line, /blocked/);
     assert.match(line, /boom/);
+  });
+
+  test('非 ok 捕获导出文本带上 HTTP 状态码与简短原因', () => {
+    const row = formatEntry({
+      type: 'capture',
+      routeKey: 'asset.longform_embed',
+      verdict: 'denied',
+      httpStatus: 403,
+      url: 'https://nenya3.doubanio.com/view/group_topic/l/public/p1.jpg?sa_cv=0123456789abcdef&sa_ct=6b136ce0',
+      reasons: ['CDN 时效签名图片链接返回 Tengine HTTP 403 Forbidden'],
+    }, '2026-12-06T00:00:00Z');
+    const text = formatLogText([row]);
+    const line = text.split('\n').find((l) => l.includes('asset.longform_embed'));
+    assert.match(line, /denied/);
+    assert.match(line, /HTTP 403/);
+    assert.match(line, /Tengine HTTP 403 Forbidden/);
   });
 
   test('空日志也能导出，不崩', () => {

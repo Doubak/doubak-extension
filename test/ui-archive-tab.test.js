@@ -24,6 +24,7 @@ import assert from 'node:assert/strict';
 import { installFakeDom, readRepoFile } from './helpers/fake-dom.js';
 import { fakeOpfsWorker, seedBundle } from './helpers/fake-opfs-worker.js';
 import { bundleIdTime } from '../src/core/ids.js';
+import { gzipSync } from 'node:zlib';
 
 let cacheBust = 0;
 const ID = '20260801T005010Z-3eef52';
@@ -693,4 +694,152 @@ test('迟到的档案读取不覆盖新账号的摘要、索引与选中状态',
     assert.equal(archive.entries[0].capture_id, `${ID}#000001`);
     assert.equal(dom.byId.get('export').disabled, false);
   } finally { dom.restore(); }
+});
+
+test('超过 500 条之后的媒体失败捕获：点击异常清单行可直接预览原始响应、响应头与单条诊断复制', async () => {
+  const tengineHtml = [
+    '<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML 2.0//EN">',
+    '<html>',
+    '<head><title>403 Forbidden</title></head>',
+    '<body>',
+    '<h1>403 Forbidden</h1>',
+    "<p>You don't have permission to access the URL on this server.<hr/>Powered by Tengine</body>",
+    '</html>',
+    '',
+  ].join('\r\n');
+  const httpPayload = [
+    'HTTP/1.1 403 Forbidden',
+    'Content-Type: text/html',
+    'Server: Tengine',
+    'X-Tengine-Error: denied by req auth: expired timestamp',
+    '',
+    tengineHtml,
+  ].join('\r\n');
+  const warc = `WARC/1.1\r\nWARC-Type: response\r\nContent-Length: ${Buffer.byteLength(httpPayload)}\r\n\r\n${httpPayload}\r\n\r\n`;
+  const gz = gzipSync(Buffer.from(warc, 'utf8'));
+  const okHttpPayload = 'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nServer: openresty\r\n\r\n<html>ok</html>';
+  const okWarc = `WARC/1.1\r\nWARC-Type: response\r\nContent-Length: ${Buffer.byteLength(okHttpPayload)}\r\n\r\n${okHttpPayload}\r\n\r\n`;
+  const okGz = gzipSync(Buffer.from(okWarc, 'utf8'));
+  const files = bundleFiles(ID);
+  const segName = `assets-${ID}-00001.warc.gz`;
+  files[segName] = new Uint8Array(gz);
+  files[`pages-${ID}-00001.warc.gz`] = new Uint8Array(okGz);
+
+  // 先填充 504 条 ok，把失败媒体条目推到前 500 条列表截断之外
+  let lines = `${JSON.stringify({
+    capture_id: `${ID}#000001`,
+    route_key: 'broadcast.timeline',
+    url: 'https://www.douban.com/people/mewx/statuses',
+    url_key: 'douban.com/people/mewx/statuses',
+    observed_at: '2026-08-01T01:00:00Z',
+    verdict: 'ok',
+    http_status: 200,
+    content_type: 'text/html',
+    offset: 0,
+    length: okGz.length,
+    segment: `pages-${ID}-00001.warc.gz`,
+  })}\n`;
+  for (let i = 2; i <= 504; i += 1) {
+    lines += `${JSON.stringify({
+      capture_id: `${ID}#${String(i).padStart(6, '0')}`,
+      route_key: 'asset.status_photo',
+      intent: 'asset.image.user_upload',
+      surface: 'asset',
+      url: `https://img9.doubanio.com/view/status/l/public/p${i}.jpg`,
+      url_key: `https://img9.doubanio.com/view/status/l/public/p${i}.jpg`,
+      observed_at: '2026-08-01T01:05:00Z',
+      verdict: 'ok',
+      length: 4,
+      offset: 0,
+      segment: `pages-${ID}-00001.warc.gz`,
+    })}\n`;
+  }
+  const deniedId = `${ID}#000505`;
+  lines += `${JSON.stringify({
+    capture_id: deniedId,
+    route_key: 'asset.longform_embed',
+    intent: 'asset.image.user_upload',
+    surface: 'asset',
+    url: 'https://nenya3.doubanio.com/view/group_topic/l/public/p756143164.jpg?sa_cv=09f2436a78660c10f07eac257007b244&sa_ct=6b136ce0',
+    url_key: 'https://nenya3.doubanio.com/view/group_topic/l/public/p756143164.jpg?sa_ct=6b136ce0&sa_cv=09f2436a78660c10f07eac257007b244',
+    observed_at: '2026-08-01T01:10:00Z',
+    verdict: 'denied',
+    http_status: 403,
+    content_type: 'text/html',
+    capture_fidelity: 'decoded_body+filtered_headers',
+    note: 'CDN 时效签名图片链接（sa_cv/sa_ct）返回 Tengine HTTP 403 Forbidden',
+    offset: 0,
+    length: gz.length,
+    segment: segName,
+  })}\n`;
+  files[`index-${ID}.ndjson`] = lines;
+
+  const { dom } = await openArchiveTab({ bundles: { [`doubak-bundle-${ID}`]: files } });
+  try {
+    // 先把「翻看捕获」收起来，验证点击 badRow 会自动展开并加载预览
+    dom.byId.get('captures-toggle').dispatch('click', {});
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(dom.byId.get('captures-section').hidden, true);
+    assert.match(dom.byId.get('captures').textContent, /另有 5 条未列出/);
+
+    const bad = dom.byId.get('vanished').querySelectorAll('.cap-clickable');
+    assert.equal(bad.length, 1);
+    assert.equal(bad[0].dataset.id, deniedId);
+    bad[0].onclick();
+    const deadline = Date.now() + 2000;
+    while (dom.byId.get('preview').textContent === '正在读取…' && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    assert.equal(dom.byId.get('captures-section').hidden, false, '点击异常行应展开翻看捕获区');
+    const previewEl = dom.byId.get('preview');
+    const preview = previewEl.textContent;
+    assert.match(preview, /无权访问/);
+    assert.match(preview, /HTTP 状态/);
+    assert.match(preview, /403/);
+    assert.match(preview, /响应头（3 项）/);
+    assert.match(preview, /Server: Tengine/);
+    assert.match(preview, /X-Tengine-Error: denied by req auth: expired timestamp/);
+    assert.match(preview, /Powered by Tengine/);
+    assert.match(preview, /CDN 时效签名图片链接/);
+
+    // 点击复制单条诊断：假 DOM 无 clipboard 时应优雅退回明文 textarea（而非 base64），且重复点击不叠加多个框
+    const copyBtn = previewEl.querySelectorAll('button').find((b) => b.textContent.includes('复制单条诊断'));
+    assert.ok(copyBtn, '非 ok 捕获预览应提供单条诊断复制按钮');
+    await copyBtn.onclick();
+    await copyBtn.onclick();
+    const textareas = previewEl.querySelectorAll('textarea');
+    assert.equal(textareas.length, 1, '剪贴板不可用时退回单个明文文本框，重复点击不堆叠');
+    assert.match(textareas[0].value, /脱敏/);
+    assert.match(textareas[0].value, /asset\.longform_embed/);
+    assert.match(textareas[0].value, /HTTP 状态：403/);
+    assert.match(textareas[0].value, /X-Tengine-Error: denied by req auth: expired timestamp/);
+    assert.match(textareas[0].value, /Powered by Tengine/);
+
+    // 正常 ok 捕获预览不应渲染响应头折叠块或单条诊断复制按钮
+    const { formatCaptureDiagnostic } = await import('../src/ui/panel/archive.js');
+    const clipped = formatCaptureDiagnostic(
+      { route_key: 'note.item', verdict: 'blocked', url: 'https://www.douban.com/note/1/', http_status: 403 },
+      { headers: [['Server', 'Tengine']], bodyText: 'a'.repeat(9000) },
+    );
+    assert.match(clipped, /前 8000 字符，共 9000 字符/);
+    assert.equal(clipped.endsWith('a'.repeat(8000)), true);
+
+    const okRow = dom.byId.get('captures').querySelector('div[data-id]');
+    assert.ok(okRow);
+    okRow.onclick();
+    const okDeadline = Date.now() + 2000;
+    while (previewEl.textContent === '正在读取…' && Date.now() < okDeadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.match(previewEl.textContent, /<html>ok<\/html>/);
+    assert.equal(previewEl.querySelectorAll('details').length, 0, '正常 ok 捕获不展示非 ok 响应头折叠块');
+    assert.equal(
+      previewEl.querySelectorAll('button').some((b) => b.textContent.includes('复制单条诊断')),
+      false,
+      '正常 ok 捕获不展示非 ok 诊断复制按钮',
+    );
+  } finally {
+    dom.restore();
+  }
 });
