@@ -1,7 +1,7 @@
 # doubak-extension
 
-当前代码版本：**v1.7.2**。支持在已登录视角下自动抓回并合并被豆瓣截断的 personal topic 长广播全文与内嵌图，消除站点不存在日记文件的死链，保留长广播富文本无序列表。
-变更、兼容性及验证边界见 [v1.7.2 发布说明](docs/releases/v1.7.2.md)。档案格式继续使用 `bundle/1.5`。
+当前代码版本：**v1.7.3**。修复带时效签名（`sa_cv` / `sa_ct`）的 CDN 图片排队过期与 Tengine 403 误判为风控停机的问题（[#38](https://github.com/Doubak/doubak-extension/issues/38)），支持突破 500 条截断直接点击预览异常捕获响应头并复制明文诊断。
+变更、兼容性及验证边界见 [v1.7.3 发布说明](docs/releases/v1.7.3.md)。档案格式继续使用 `bundle/1.5`。
 
 中文 · **[English README](README.en.md)**
 

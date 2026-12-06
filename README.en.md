@@ -38,16 +38,21 @@ Two things an English-speaking reader should know before installing:
   a background host page and ZIP downloads; Chrome and Edge can write to a chosen folder.
   Safari is not supported. Other browsers need separate verification.
 
-The #37 fix in v1.7.2 automatically captures full text and embedded images for truncated
-personal-topic (`/topic/<id>/`) long broadcasts in any authenticated crawl scope (both self
-and public-authenticated, independent of the opt-in reply-snapshot toggle; skipped in anonymous
-mode), merges verified full text into `broadcasts.ndjson` without revision ping-pong (parser
-0.19.0), preserves rich-text bullet lists, and verifies local longform existence before
-emitting `../note/<id>.md` links. See the [design & live verification record](docs/designs/done/truncated-broadcast-full-text.md)
-and the [v1.7.2 release notes](docs/releases/v1.7.2.md) (Chinese).
+The #38 fix in v1.7.3 prioritizes time-signed CDN assets (`sa_cv` / `sa_ct`) immediately
+after their source detail page to avoid queue-delay expiry, classifies expired signed-CDN
+Tengine HTTP 403 responses as per-item `denied` gaps instead of account-level `blocked`
+halts (domain-agnostic outside `*.douban.com`, while preserving full protection for unsigned
+403, 418, 429, login, captcha, and `sec.douban.com`), makes failed captures clickable past
+the 500-row archive list cap with saved WARC response headers and plain-text single-capture
+diagnostics, and logs HTTP status plus concise reasons on non-`ok` captures. See the
+[v1.7.3 release notes](docs/releases/v1.7.3.md) (Chinese).
 
-Earlier v1.7.1 (#35) fixes for ZIP export staging cleanup and quota handling remain documented
-in [v1.7.1 release notes](docs/releases/v1.7.1.md) and the [audit](docs/designs/done/export-storage-pressure.md).
+Earlier v1.7.2 (#37) fixes for truncated personal-topic (`/topic/<id>/`) long-broadcast
+full text and embedded images remain documented in the
+[design & live verification record](docs/designs/done/truncated-broadcast-full-text.md)
+and [v1.7.2 release notes](docs/releases/v1.7.2.md); v1.7.1 (#35) ZIP staging cleanup fixes
+are in [v1.7.1 release notes](docs/releases/v1.7.1.md) and the
+[audit](docs/designs/done/export-storage-pressure.md).
 
 ## Public archives and multiple accounts
 
