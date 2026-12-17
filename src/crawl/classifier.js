@@ -602,9 +602,11 @@ export const ROUTE_PROFILES = {
      * | `id="mainpic"` | ✔ | ✔ | ✔ | ✗ | ✗ |
      * | `<div id="info"` | ✔ | ✔ | ✔ | ✗ | ✗ |
      * | `id="comments"` | ✗ | ✗ | ✗ | ✔ | ✗ |
+     * | `class="thing-attr"` | ✗ | ✗ | ✗ | ✔ | ✗ |
      * | `drama-info` | ✗ | ✗ | ✗ | ✗ | ✔ |
      *
-     * 全部 100%。四个媒介各有至少两条独立标志，所以任一条被改掉都还剩一条。
+     * 全部 100%。四个媒介各有至少两条独立标志（游戏三条，含 2026-12 新旧详情页共有的
+     * `<dl class="thing-attr">`），所以任一条被改掉或关闭都还剩兜底。
      *
      * ⚠ **舞台剧只有一条，而且没有校准**：旧档案里 3 个舞台剧详情页**全部**是未登录
      * 状态下抓的，所以手上没有任何一张登录态的样本。`drama-info` 取自那 3 页的内容
@@ -616,6 +618,7 @@ export const ROUTE_PROFILES = {
       /id="mainpic"/,
       /<div id="info"/,
       /id="comments"/,
+      /class="thing-attr"/,
       /drama-info/,
     ],
 
@@ -830,8 +833,11 @@ export const ROUTE_PROFILES = {
     // 列表页的标题形如「我看过的影视(1157)」
     frameAnchors: [/<h1>\s*[^<]*\(\d+\)\s*<\/h1>/],
     // 2023-12 起电影条目的 class 变成了 item comment-item，
-    // 所以按「class 包含 item」匹配而不是等值匹配
-    itemAnchor: /class="item[ "]|class="subject-item"|class="common-item"/,
+    // 所以按「class 包含 item」匹配而不是等值匹配；
+    // 2026-12 起游戏标记列表改版为 `<div class="game-list game-interest-list"><ul><li>…`，
+    // 每条以 `<a class="game-poster" …>`（正常）或 `<div class="game-poster">`（墓碑）打头；
+    // 保留 `common-item` 以兼容历史旧档案。
+    itemAnchor: /class="item[ "]|class="subject-item"|class="common-item"|class="game-poster[ "]/,
     /**
      * 条目指向作品页，作品 id 是稳定的去重键。
      *
@@ -1084,15 +1090,18 @@ export function extractSubjectLinks(html) {
  *
  * ## 为什么按 class 抹，而且必须认「独立的 comment」
  *
- * 短评容器各媒介不同，实测三种形态：
+ * 短评容器各媒介不同，实测形态：
  *
  *     书            <p class="comment comment-item" data-cid="…">…</p>
  *     电影/音乐/游戏  <span class="comment">…</span>
+ *     新版游戏列表   <div class="game-interest-comment">…</div>
  *
  * 而 `comment-item` 在电影与音乐列表上是**条目外壳本身**（`class="item comment-item"`）
  * ——按 `comment-item` 抹会把整个条目连同它的作品链接一起抹掉，那是静默漏抓，比多抽
  * 严重得多。所以判据是「class 列表里有独立的 `comment` 这个词」：`item comment-item`
  * 不含独立的 `comment`，`comment comment-item` 与 `comment` 含。
+ * 新版游戏的 `div.game-interest-comment` 单独按确切 class 词替换，避免外层 `<div>`
+ * 先被匹配而吞掉内层短评容器。
  *
  * 只抹标签之间的正文，标签本身留着——这个函数的产出只喂给正则扫描，不进档案。
  *
@@ -1100,10 +1109,15 @@ export function extractSubjectLinks(html) {
  * @returns {string} 短评正文被清空后的 HTML
  */
 function stripUserComments(html) {
-  return html.replace(
-    /<(p|span)\b[^>]*\bclass="([^"]*)"[^>]*>[\s\S]*?<\/\1>/gi,
-    (whole, tag, cls) => (/(?:^|\s)comment(?:\s|$)/.test(cls) ? `<${tag}></${tag}>` : whole),
-  );
+  return html
+    .replace(
+      /<(p|span)\b[^>]*\bclass="([^"]*)"[^>]*>[\s\S]*?<\/\1>/gi,
+      (whole, tag, cls) => (/(?:^|\s)comment(?:\s|$)/.test(cls) ? `<${tag}></${tag}>` : whole),
+    )
+    .replace(
+      /<div\b[^>]*\bclass="(?:[^"]*\s)?game-interest-comment(?:\s[^"]*)?"[^>]*>[\s\S]*?<\/div>/gi,
+      '<div></div>',
+    );
 }
 
 /**

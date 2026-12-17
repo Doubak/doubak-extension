@@ -102,6 +102,14 @@ describe('抽封面：五种媒介各有各的模板', () => {
     assert.ok(!r.url.includes('new_menu'), '抓到了界面雪碧图');
   });
 
+  test('游戏（2026-12 新版详情页）—— 有新频道导航、预告/截图列表和评论头像，仍准确取主封面', () => {
+    const html = readFileSync(new URL('./fixtures/subject-game-2026-12.html', import.meta.url), 'utf-8');
+    assert.deepEqual(extractCoverImage(html), {
+      url: 'https://img9.doubanio.com/lpic/s35755996.jpg',
+      reason: 'ok',
+    });
+  });
+
   test('舞台剧 —— .pic 容器里的 img，路径在 pview/drama_subject_poster', () => {
     assert.deepEqual(extractCoverImage(DRAMA), {
       url: 'https://img1.doubanio.com/pview/drama_subject_poster/m/public/8972fded.jpg',
@@ -115,6 +123,8 @@ describe('抽不到的时候要分清是哪一种抽不到', () => {
     // 实测 2916 个作品详情页里有 7 个是这样。把它们说成「找不到封面」，那 7 条
     // 正常情况就成了天天出现的噪音，真正的改版信号会淹死在里面。
     assert.deepEqual(extractCoverImage(NO_POSTER), { url: null, reason: 'placeholder' });
+    const gamePlaceholder = '<div class="pic"><img src="https://asset.doubanio.com/cuphead/ilmen-static/pics/subject/game_normal.png" alt="未知游戏"></div>';
+    assert.deepEqual(extractCoverImage(gamePlaceholder), { url: null, reason: 'placeholder' });
   });
 
   test('连容器都没有 → not_found，这是要报警的那种', () => {

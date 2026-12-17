@@ -76,7 +76,8 @@ import {
 // 0.15.4：广播多出 text_parts —— 正文里那几个链接（话题、@豆友、站外链接、作品名…）。
 // 0.18.0：电影系列快照；subject 列表/详情字段按捕获时间重放，省略来源独立记录。
 // 0.19.0：解码广播 full_text_url 实体；按时间重放并合入经核验的 personal-topic broadcast.item 全文与内嵌图。
-export const PARSER_VERSION = 'doubak-data-parser/0.19.0';
+// 0.20.0：支持 2026-12 新版游戏标记列表（game-interest-list / 链接包裹标签 / game-interest-comment），保留旧版 common-item 兼容。
+export const PARSER_VERSION = 'doubak-data-parser/0.20.0';
 export const CANONICAL_VERSION = 'canonical/1.4';
 
 /** 路线状态词 → canonical 的封闭词表。 */

@@ -1,0 +1,81 @@
+<!--
+  2026-12 新版豆瓣游戏详情页的脱敏骨架（www.douban.com/game/35810623/）。
+
+  保留页面结构变化：
+  - 全局导航新增「游戏」频道入口（https://www.douban.com/game/）
+  - 频道导航由 #db-nav-sns 变为 #db-nav-game（含 /game/mine、/game/explore、/game/hot、/game/highscore、/subject_collection/...）
+  - 内容区新增 .game-honor、<dl class="thing-attr"> 内的「标签:」、.game-awards、.video-list/.photo-list、.game-related-links
+  - 主封面仍在 .item-subject-info > .pic，评分控件仍为 #interest_sectl，短评区仍为 #comments
+
+  已移除所有令牌（ck / UPLOAD_AUTH_TOKEN / SSE_TOKEN）、真实账号信息、个人短评与第三方评论/头像。
+-->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+  <title>示例游戏 (豆瓣)</title>
+  <link rel="canonical" href="https://www.douban.com/game/35810623/">
+</head>
+<body>
+<div id="db-global-nav"><div class="bd">
+  <div class="top-nav-info"><ul>
+    <li class="nav-user-account">
+      <a href="https://accounts.douban.com/passport/setting/" class="bn-more"><span>示例的账号</span></a>
+      <div class="more-items"><ul>
+        <li><a href="https://www.douban.com/mine/">个人主页</a></li>
+        <li><a href="https://www.douban.com/accounts/logout?source=main&amp;ck=FAKE">退出</a></li>
+      </ul></div>
+    </li>
+  </ul></div>
+  <div class="global-nav-items"><ul>
+    <li><a href="https://www.douban.com/">豆瓣</a></li>
+    <li><a href="https://www.douban.com/game/">游戏</a></li>
+  </ul></div>
+</div></div>
+<script>;window._GLOBAL_NAV = { USER_ID: "10000001", DOUBAN_URL: "https://www.douban.com" };</script>
+
+<div id="db-nav-game" class="nav">
+  <div class="nav-primary">
+    <div class="nav-logo"><a href="https://www.douban.com/game/">豆瓣游戏</a></div>
+  </div>
+  <div class="nav-secondary"><div class="nav-items"><ul>
+    <li><a href="https://www.douban.com/game/mine">我看</a></li>
+    <li><a href="https://www.douban.com/game/explore">找游戏</a></li>
+    <li><a href="https://www.douban.com/game/hot">热门</a></li>
+    <li><a href="https://www.douban.com/game/highscore">高分</a></li>
+    <li><a href="https://www.douban.com/subject_collection/game_best_of_year/">2026 年度榜单</a></li>
+  </ul></div></div>
+</div>
+
+<div id="wrapper"><div id="content">
+  <h1>示例游戏 Example Game</h1>
+  <div class="game-honor"><a href="https://www.douban.com/subject_collection/game_most_wanted/">最受期待游戏榜</a></div>
+  <div class="item-subject-info">
+    <div class="pic">
+      <a href="https://img9.doubanio.com/lpic/s35755996.jpg"><img width="115" src="https://img9.doubanio.com/lpic/s35755996.jpg" alt="示例游戏"></a>
+    </div>
+    <dl class="thing-attr">
+      <dt>类型:</dt><dd>游戏</dd>
+      <dt>平台:</dt><dd>PC / PS5 / XSX</dd>
+      <dt>类型:</dt><dd>角色扮演 / 动作</dd>
+      <dt>标签:</dt><dd><span>开放世界</span> <span>奇幻</span></dd>
+    </dl>
+  </div>
+
+  <div id="interest_sectl">
+    <div class="rating_wrap clearbox" rel="v:rating">
+      <div class="rating_logo">豆瓣评分</div>
+      <div class="rating_self clearfix" typeof="v:Rating"><strong class="ll rating_num" property="v:average"></strong></div>
+    </div>
+  </div>
+
+  <div class="game-awards"><a href="https://www.douban.com/game/awards/">获奖记录</a></div>
+  <div class="video-list"><a href="https://www.douban.com/game/35810623/videos/"><img src="https://img1.doubanio.com/view/photo/m/public/p1.jpg" alt="预告"></a></div>
+  <div class="photo-list"><a href="https://www.douban.com/game/35810623/photos/"><img src="https://img2.doubanio.com/view/photo/m/public/p2.jpg" alt="截图"></a></div>
+  <div class="game-related-links"><a href="https://store.steampowered.com/">Steam</a></div>
+
+  <div class="mod item-notes" id="comments">
+    <div class="comment-item"><img src="https://img1.doubanio.com/icon/up99999999-1.jpg" alt="avatar"></div>
+  </div>
+</div></div>
+</body></html>

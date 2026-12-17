@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { classifyResponse, RollingSize, ROUTE_PROFILES, profileForRoute, extractItemIds, extractItemTimes, extractClaimedCount } from '../src/crawl/classifier.js';
+import { classifyResponse, RollingSize, ROUTE_PROFILES, profileForRoute, extractItemIds, extractItemTimes, extractItemPairs, extractClaimedCount } from '../src/crawl/classifier.js';
 import { fixtures, stripLoginMarkers, anonymizeWithLoginPrompt } from './helpers/fixtures.js';
 import { readCapture } from './real-archive.js';
 
@@ -423,16 +423,38 @@ describe('作品详情页 —— 占档案九成体积的那条路线', () => {
     assert.equal(r.verdict, 'ok', r.reasons.join('；'));
   });
 
-  test('游戏页与影视页没有共同的内容区块，两者都要判 ok', () => {
+  test('游戏页与影视页没有共同的内容区块，两者都要判 ok（含 2026-12 新版游戏页）', () => {
     // 游戏页没有 mainpic、没有 <div id="info"、没有 v:itemreviewed。一套「缺一不可」
     // 的标志不可能同时覆盖两者。
     for (const [name, url] of [
       ['subject-game.html', GAME_URL],
+      ['subject-game-2026-12.html', 'https://www.douban.com/game/35810623/'],
       ['subject-movie-rating-disabled.html', MOVIE_URL],
     ]) {
       const r = classifyResponse({ finalUrl: url, status: 200, bodyText: fx(name), route });
       assert.equal(r.verdict, 'ok', `${name}: ${r.reasons.join('；')}`);
     }
+    const pub = classifyResponse({
+      finalUrl: 'https://www.douban.com/game/35810623/',
+      status: 200,
+      bodyText: anonymizeWithLoginPrompt(fx('subject-game-2026-12.html')),
+      route,
+      visibility: 'public',
+    });
+    assert.equal(pub.verdict, 'ok', pub.reasons.join('；'));
+  });
+
+  test('游戏详情页同时关掉评分与短评区时，仍靠 thing-attr 判 ok', () => {
+    const body = fx('subject-game-2026-12.html')
+      .replace(/id="interest_sectl"/g, '')
+      .replace(/id="comments"/g, '');
+    const r = classifyResponse({
+      finalUrl: 'https://www.douban.com/game/35810623/',
+      status: 200,
+      bodyText: body,
+      route,
+    });
+    assert.equal(r.verdict, 'ok', r.reasons.join('；'));
   });
 
   test('一个内容区块都没有 → 判不出来，并说清试过哪些', () => {
@@ -479,11 +501,17 @@ describe('作品详情页 —— 占档案九成体积的那条路线', () => {
     ]) {
       assert.ok(route.urlAnchor.test(url), url);
     }
-    // 而列表页与个人页不该被认成作品页
+    // 而列表页、频道导航页与个人页不该被认成作品页
     for (const url of [
       'https://www.douban.com/people/mewcatcher/statuses',
       'https://movie.douban.com/mine?status=collect',
       'https://www.douban.com/',
+      'https://www.douban.com/game/',
+      'https://www.douban.com/game/mine',
+      'https://www.douban.com/game/explore',
+      'https://www.douban.com/game/hot',
+      'https://www.douban.com/game/highscore',
+      'https://www.douban.com/subject_collection/game_best_of_year/',
     ]) {
       assert.equal(route.urlAnchor.test(url), false, url);
     }
@@ -848,4 +876,107 @@ test('账号异常文案只能来自异常页结构，正常广播与脚本引�
   // 名字恰好是提示文案，或正文展示同一张插图，也不等于错误页。
   assert.equal(classify({ bodyText: html.replace('<title>示例的广播</title>', '<title>该用户账号状态异常</title>') }).verdict, 'ok');
   assert.equal(classify({ bodyText: html.replace('</body>', '<img src="https://asset.doubanio.com/cuphead/sns-static/common/pics/user_abnormal.png"><p>账号状态异常</p></body>') }).verdict, 'ok');
+});
+
+describe('2026-12 新版游戏标记列表（game-interest-list）与旧版 common-item 共存', () => {
+  const listRoute = ROUTE_PROFILES['interest.list'];
+  const nav = `<div id="db-global-nav"><li class="nav-user-account"><a href="/accounts/logout">退出</a></li></div>`;
+
+  const newGameListPage = `<!DOCTYPE html><html><head><title>示例玩过的游戏</title></head><body>${nav}
+    <div id="db-usr-profile"><div class="info"><h1>示例玩过的游戏(313)</h1></div></div>
+    <div class="game-list game-interest-list"><ul>
+      <li>
+        <a class="game-poster" href="https://www.douban.com/game/39029852/"><img src="https://img9.doubanio.com/lpic/s1.jpg"></a>
+        <div class="game-info">
+          <div class="game-title"><a href="https://www.douban.com/game/39029852/">游戏甲</a></div>
+          <div class="game-meta">2026-10-06 / 冒险</div>
+          <div class="rating-info"><span class="rating-star allstar50"></span><span class="date">2026-10-16</span>
+            <span class="tags">标签: <a href="?action=collect&amp;tag=2026">2026</a> <a href="?action=collect&amp;tag=%E5%86%92%E9%99%A9">冒险</a></span>
+          </div>
+          <div class="game-interest-comment">很不错</div>
+          <div class="user-operation"><a class="js-remove-collect" data-url="/j/ilmen/thing/39029852/interest">删除</a></div>
+        </div>
+      </li>
+      <li>
+        <div class="game-poster"><img src="https://asset.doubanio.com/cuphead/ilmen-static/pics/subject/game_normal.png" alt="未知游戏"></div>
+        <div class="game-info">
+          <div class="game-title">未知游戏</div>
+          <div class="rating-info"><span class="rating-star allstar40"></span><span class="date">2025-07-19</span></div>
+          <div class="game-interest-comment">墓碑短评</div>
+          <div class="user-operation"><a class="js-remove-collect" data-url="/j/ilmen/thing/37364867/interest">删除</a></div>
+        </div>
+      </li>
+    </ul></div>
+    <script type="text/html" id="template-collect-popup">
+      <div class="item item-tags"><label>标签</label></div>
+      <div class="item"><textarea></textarea></div>
+    </script>
+  </body></html>`;
+
+  const oldGameListPage = `<!DOCTYPE html><html><head><title>示例玩过的游戏</title></head><body>${nav}
+    <div id="db-usr-profile"><div class="info"><h1>示例玩过的游戏(313)</h1></div></div>
+    <div class="game-list">
+      <div class="common-item">
+        <div class="pic"><a href="https://www.douban.com/game/39029852/"><img src="https://img9.doubanio.com/lpic/s1.jpg"></a></div>
+        <div class="content"><div class="title"><a href="https://www.douban.com/game/39029852/">游戏甲</a></div>
+        <div class="desc">PC / 冒险<div class="rating-info"><span class="rating-star allstar50"></span><span class="date">2026-10-16</span></div></div>
+        <div class="user-operation"><a class="js-remove-collect" data-url="/j/ilmen/thing/39029852/interest">删除</a></div></div>
+      </div>
+      <div class="common-item">
+        <div class="pic"><img src="https://img1.doubanio.com/cuphead/ilmen-static/pics/subject/game_normal.png"></div>
+        <div class="content"><div class="title">未知游戏</div>
+        <div class="desc"><div class="rating-info"><span class="rating-star allstar40"></span><span class="date">2025-07-19</span></div></div>
+        <div class="user-operation"><a class="js-remove-collect" data-url="/j/ilmen/thing/37364867/interest">删除</a></div></div>
+      </div>
+    </div>
+  </body></html>`;
+
+  test('新版列表页（含常规条目与 div.game-poster 墓碑）判 ok 且成对抽出全部 ID 与日期', () => {
+    const cls = classifyResponse({
+      finalUrl: 'https://www.douban.com/people/example/games?action=collect&start=0',
+      status: 200,
+      bodyText: newGameListPage,
+      route: listRoute,
+    });
+    assert.equal(cls.verdict, 'ok', cls.reasons.join('；'));
+    assert.equal(extractClaimedCount(newGameListPage, listRoute)?.count, 313);
+
+    const pairs = extractItemPairs(newGameListPage, listRoute);
+    assert.deepEqual(pairs.ids, ['39029852', '37364867']);
+    assert.deepEqual(pairs.times, ['2026-10-16', '2025-07-19']);
+    assert.equal(pairs.idless, 0, 'JS 模板里的 <div class="item"> 不得制造伪条目或 idless');
+  });
+
+  test('新版第三方公开列表页在 public 可见性下判 ok 并抽出条目', () => {
+    const publicHtml = anonymizeWithLoginPrompt(
+      newGameListPage.replace(/<li>\s*<div class="game-poster"[\s\S]*?<\/li>/, ''),
+    );
+    const cls = classifyResponse({
+      finalUrl: 'https://www.douban.com/people/other/games?action=collect&start=0',
+      status: 200,
+      bodyText: publicHtml,
+      route: listRoute,
+      visibility: 'public',
+    });
+    assert.equal(cls.verdict, 'ok', cls.reasons.join('；'));
+    const pairs = extractItemPairs(publicHtml, listRoute);
+    assert.deepEqual(pairs.ids, ['39029852']);
+    assert.deepEqual(pairs.times, ['2026-10-16']);
+    assert.equal(pairs.idless, 0);
+  });
+
+  test('旧版 common-item 列表页保持完全兼容，与新版抽出一致的 ID 与日期', () => {
+    const cls = classifyResponse({
+      finalUrl: 'https://www.douban.com/people/example/games?action=collect&start=0',
+      status: 200,
+      bodyText: oldGameListPage,
+      route: listRoute,
+    });
+    assert.equal(cls.verdict, 'ok');
+    const oldPairs = extractItemPairs(oldGameListPage, listRoute);
+    const newPairs = extractItemPairs(newGameListPage, listRoute);
+    assert.deepEqual(oldPairs.ids, newPairs.ids);
+    assert.deepEqual(oldPairs.times, newPairs.times);
+    assert.equal(oldPairs.idless, 0);
+  });
 });

@@ -42,11 +42,17 @@ describe('从列表页抽作品链接', () => {
     assert.equal(extractSubjectLinks(html).length, 1);
   });
 
-  test('不把列表页/个人页当作品页', () => {
+  test('不把列表页/频道导航页/榜单/个人页当作品页', () => {
     const html = `
       <a href="https://www.douban.com/people/mewcatcher/statuses">x</a>
       <a href="https://movie.douban.com/mine?status=collect">x</a>
-      <a href="https://www.douban.com/">x</a>`;
+      <a href="https://www.douban.com/">x</a>
+      <a href="https://www.douban.com/game/">游戏</a>
+      <a href="https://www.douban.com/game/mine">我看</a>
+      <a href="https://www.douban.com/game/explore">找游戏</a>
+      <a href="https://www.douban.com/game/hot">热门</a>
+      <a href="https://www.douban.com/game/highscore">高分</a>
+      <a href="https://www.douban.com/subject_collection/game_best_of_year/">榜单</a>`;
     assert.deepEqual(extractSubjectLinks(html), []);
   });
 
@@ -127,6 +133,29 @@ describe('短评正文里的作品链接不算条目', () => {
         <a href="https://movie.douban.com/subject/1291546/" class="nbg"><img></a>
       </div>`;
     assert.equal(extractSubjectLinks(html).length, 2);
+  });
+
+  test('新版游戏列表：外层 game-info 不会掩盖 game-interest-comment，短评里贴的链接不进队列', () => {
+    const html = `<div class="game-list game-interest-list"><ul>
+      <li>
+        <a class="game-poster" href="https://www.douban.com/game/35810623/"><img src="x"></a>
+        <div class="game-info">
+          <div class="game-title"><a href="https://www.douban.com/game/35810623/">游戏一</a></div>
+          <div class="game-interest-comment">前作见 https://www.douban.com/game/10437501/ 和 https://movie.douban.com/subject/1292052/</div>
+        </div>
+      </li>
+      <li>
+        <a class="game-poster" href="https://www.douban.com/game/39029852/"><img src="y"></a>
+        <div class="game-info">
+          <div class="game-title"><a href="https://www.douban.com/game/39029852/">游戏二</a></div>
+          <div class="game-interest-comment"></div>
+        </div>
+      </li>
+    </ul></div>`;
+    assert.deepEqual(extractSubjectLinks(html), [
+      'https://www.douban.com/game/35810623/',
+      'https://www.douban.com/game/39029852/',
+    ]);
   });
 
   test('抹的是正文，不是整页——短评后面的条目照抽', () => {

@@ -487,4 +487,16 @@ describe('数字 uid 的取证点', () => {
     guard.preflight(real);
     guard.verify(real); // 不抛即通过
   });
+
+  test('2026-12 新版游戏详情页上登录状态、账号线索与 SessionGuard 复核均正常', () => {
+    const game2026 = readFileSync(new URL('./fixtures/subject-game-2026-12.html', import.meta.url), 'utf-8');
+    assert.equal(detectLoginState(game2026), 'logged_in');
+    const hints = extractAccountHints(game2026);
+    assert.equal(hints.userId, '10000001');
+    assert.equal(hints.displayName, '示例');
+
+    const guard = new SessionGuard();
+    guard.preflight(game2026);
+    guard.verify(game2026);
+  });
 });

@@ -42,10 +42,10 @@ const CONTAINER = {
  */
 const SUBJECT_ID = /(?:\/subject\/|douban\.com\/(?:game|app)\/|\/location\/drama\/|\/j\/ilmen\/thing\/)(\d+)/;
 
-/** 每种媒介各自的字段选择器。只有 tags 是通用的。 */
+/** 每种媒介各自的字段选择器。只有 date 与 tags 是通用的。 */
 const FIELD = {
   date: { _: /class="date"[^>]*>\s*([\d-]{8,10})/ },
-  tags: { _: /class="tags">\s*标签:\s*([^<]+)/ },
+  tags: { _: extractTags },
   rating: {
     movie: /class="rating(\d)-t"/, music: /class="rating(\d)-t"/,
     book: /class="rating(\d)-t"/, drama: /class="rating(\d)-t"/,
@@ -57,14 +57,14 @@ const FIELD = {
     // 见 listComment() 里的说明：`<span class="comment">` 只有影视有。
     movie: listComment, music: listComment, drama: listComment,
     book: /<p class="comment[^"]*"[^>]*>\s*([^<]+)/,
-    // common-item 内唯一的裸 div 是短评；不能要求公开页面也有「修改/删除」操作栏。
-    game: /<div>\s*([^<]+)<\/div>/,
+    // 兼容 2026-12 新版 `.game-interest-comment` 与旧版 `.common-item` 裸 div。
+    game: gameComment,
   },
   raw_meta: {
     movie: /<li class="intro">([^<]+)/, music: /<li class="intro">([^<]+)/,
     drama: /<li class="intro">([^<]+)/,
     book: /<div class="pub">\s*([^<]+)/,
-    game: /class="desc">\s*([^<\n]+)/,
+    game: gameRawMeta,
   },
   /** 豆瓣自己的标记记录 id。游戏走 ilmen，其余走 data-cid。 */
   upstream_id: {
@@ -77,11 +77,52 @@ const FIELD = {
     music: /<li class="title">\s*<a[^>]*>\s*<em>([^<]+)/,
     drama: /<li class="title">\s*<a[^>]*>\s*<em>([^<]+)/,
     book: /<h2>\s*<a[^>]*title="([^"]+)"/,
-    game: /class="title">\s*<a[^>]*>([^<]+)/,
+    game: /class="(?:[^"]*\s)?(?:game-)?title(?:\s[^"]*)?">\s*<a[^>]*>([^<]+)/,
   },
   cover_url: { _: /<img[^>]+src="(https:\/\/[^"]+)"/ },
   subject_url: { _: /href="(https:\/\/[^"]*(?:\/subject\/|\/game\/|\/app\/|\/location\/drama\/)\d+\/?)"/ },
 };
+
+/**
+ * 标签行：兼容旧版纯文本 `<span class="tags">标签: 剧情 日本</span>`
+ * 与 2026-12 新版游戏列表的链接包裹 `<span class="tags">标签: <a ...>2026</a> <a ...>韩国</a></span>`。
+ *
+ * @param {string} seg
+ * @returns {string|null}
+ */
+function extractTags(seg) {
+  const m = /<span\b[^>]*class="(?:[^"]*\s)?tags(?:\s[^"]*)?"[^>]*>\s*标签:\s*([\s\S]*?)<\/span>/i.exec(seg);
+  if (!m) return null;
+  // 把 `</a>` 换成空格再交由 pick() 剥标签，防止相邻 `</a><a>` 在无空白时粘连。
+  return m[1].replace(/<\/a>/gi, ' ');
+}
+
+/**
+ * 游戏列表页短评：
+ * - 2026-12 新版 `game-interest-list`：短评在 `.game-interest-comment` 中，无短评时为空 div 或缺失，绝不回退到裸 `<div>`。
+ * - 旧版 `common-item`：容器内唯一的裸 `<div>` 是短评；不能要求公开页面也有「修改/删除」操作栏。
+ *
+ * @param {string} seg
+ * @returns {string|null}
+ */
+function gameComment(seg) {
+  if (/class="(?:[^"]*\s)?(?:game-info|game-interest-comment)(?:\s[^"]*)?"/.test(seg)) {
+    return /<div\b[^>]*class="(?:[^"]*\s)?game-interest-comment(?:\s[^"]*)?"[^>]*>([\s\S]*?)<\/div>/i.exec(seg)?.[1] ?? null;
+  }
+  return /<div>\s*([^<]+)<\/div>/.exec(seg)?.[1] ?? null;
+}
+
+/**
+ * 游戏列表页元信息：2026-12 新版为 `.game-meta`，旧版为 `.desc`（内嵌 `.rating-info`，截到 `<` 或换行）。
+ *
+ * @param {string} seg
+ * @returns {string|null}
+ */
+function gameRawMeta(seg) {
+  const m = /<div\b[^>]*class="(?:[^"]*\s)?game-meta(?:\s[^"]*)?"[^>]*>([\s\S]*?)<\/div>/i.exec(seg);
+  if (m) return m[1];
+  return /class="desc">\s*([^<\n]+)/.exec(seg)?.[1] ?? null;
+}
 
 /**
  * 影视 / 音乐 / 舞台剧列表页上的短评。
@@ -226,19 +267,16 @@ export function extractMarks(html, medium) {
   const cont = CONTAINER[medium];
   if (!cont || typeof html !== 'string') return { marks: [], containers: 0, idless: 0 };
 
-  const at = [];
-  const re = new RegExp(cont.source, 'g');
-  for (let m = re.exec(html); m; m = re.exec(html)) at.push(m.index);
+  const { segments, containers } = medium === 'game'
+    ? gameSegments(html)
+    : sliceContainers(html, cont);
 
   /** @type {RawMark[]} */
   const marks = [];
   const seen = new Set();
   let idless = 0;
 
-  for (let i = 0; i < at.length; i++) {
-    const tail = html.slice(at[i], i + 1 < at.length ? at[i + 1] : undefined);
-    // 最后一项后面还有访问者的收藏表单，不能让它补上目标条目缺失的字段。
-    const seg = medium === 'game' ? gameItem(tail) : tail;
+  for (const seg of segments) {
     const idm = SUBJECT_ID.exec(seg);
     const date = pick(seg, medium, 'date');
 
@@ -273,17 +311,70 @@ export function extractMarks(html, medium) {
     });
   }
 
-  return { marks, containers: at.length, idless };
+  return { marks, containers, idless };
 }
 
-/** 限定在 common-item 的闭合边界内；不完整的页面宁可不解释。 */
-function gameItem(html) {
+/** @param {string} html @param {RegExp} cont */
+function sliceContainers(html, cont) {
+  const at = [];
+  const re = new RegExp(cont.source, 'g');
+  for (let m = re.exec(html); m; m = re.exec(html)) at.push(m.index);
+  const segments = at.map((pos, i) => html.slice(pos, i + 1 < at.length ? at[i + 1] : undefined));
+  return { segments, containers: at.length };
+}
+
+/**
+ * 游戏标记列表容器切片，兼容两代版式：
+ * 1. 旧版 `<div class="common-item">…</div>`（按 div 深度闭合边界，避免页尾表单串味）；
+ * 2. 2026-12 新版 `<div class="game-list game-interest-list"><ul><li>…</li></ul></div>`
+ *    （先按 div 深度限定在列表容器内，再按 li 深度提取完整顶层条目）。
+ * 闭合不完整时宁可不解释。
+ *
+ * @param {string} html
+ * @returns {{segments: string[], containers: number}}
+ */
+function gameSegments(html) {
+  const old = sliceContainers(html, CONTAINER.game);
+  if (old.containers > 0) {
+    return { segments: old.segments.map((tail) => balancedDiv(tail)), containers: old.containers };
+  }
+  const open = /<div\b[^>]*\bclass="(?:[^"]*\s)?game-interest-list(?:\s[^"]*)?"[^>]*>/i.exec(html);
+  if (!open) return { segments: [], containers: 0 };
+  const list = balancedDiv(html.slice(open.index));
+  if (!list) return { segments: [], containers: 0 };
+  const segments = topLevelItems(list);
+  return { segments, containers: segments.length };
+}
+
+/** 限定在最外层 div 的闭合边界内；不完整的页面宁可不解释。 */
+function balancedDiv(html) {
   let depth = 0;
   for (const m of html.matchAll(/<\/?div\b[^>]*>/gi)) {
     depth += m[0].startsWith('</') ? -1 : 1;
     if (depth === 0) return html.slice(0, m.index + m[0].length);
   }
   return '';
+}
+
+/** 在已闭合的 `game-interest-list` 内提取顶层完整 `<li>…</li>`。 */
+function topLevelItems(listHtml) {
+  const out = [];
+  let depth = 0;
+  let start = -1;
+  for (const m of listHtml.matchAll(/<\/?li\b[^>]*>/gi)) {
+    if (m[0].startsWith('</')) {
+      if (depth === 0) continue;
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        out.push(listHtml.slice(start, m.index + m[0].length));
+        start = -1;
+      }
+    } else {
+      if (depth === 0) start = m.index;
+      depth += 1;
+    }
+  }
+  return out;
 }
 
 /**
