@@ -38,21 +38,20 @@ Two things an English-speaking reader should know before installing:
   a background host page and ZIP downloads; Chrome and Edge can write to a chosen folder.
   Safari is not supported. Other browsers need separate verification.
 
-The #38 fix in v1.7.3 prioritizes time-signed CDN assets (`sa_cv` / `sa_ct`) immediately
-after their source detail page to avoid queue-delay expiry, classifies expired signed-CDN
-Tengine HTTP 403 responses as per-item `denied` gaps instead of account-level `blocked`
-halts (domain-agnostic outside `*.douban.com`, while preserving full protection for unsigned
-403, 418, 429, login, captcha, and `sec.douban.com`), makes failed captures clickable past
-the 500-row archive list cap with saved WARC response headers and plain-text single-capture
-diagnostics, and logs HTTP status plus concise reasons on non-`ok` captures. See the
-[v1.7.3 release notes](docs/releases/v1.7.3.md) (Chinese).
+v1.7.4 adapts to Douban Games' 2026-12 UI redesign (`game-interest-list` markup,
+anchor-wrapped tags, `.game-interest-comment` short reviews, tombstone items with
+`asset.doubanio.com` placeholders, and updated detail-page anchors) while keeping full
+backward compatibility with legacy `.common-item` archives (parser `0.20.0`, zero spurious
+revisions across old and new bundles). See the [v1.7.4 release notes](docs/releases/v1.7.4.md)
+(Chinese).
 
-Earlier v1.7.2 (#37) fixes for truncated personal-topic (`/topic/<id>/`) long-broadcast
-full text and embedded images remain documented in the
+Earlier releases remain documented in [v1.7.3 release notes](docs/releases/v1.7.3.md)
+(#38 signed CDN 403 handling and archive diagnostics),
+[v1.7.2 release notes](docs/releases/v1.7.2.md) and its
 [design & live verification record](docs/designs/done/truncated-broadcast-full-text.md)
-and [v1.7.2 release notes](docs/releases/v1.7.2.md); v1.7.1 (#35) ZIP staging cleanup fixes
-are in [v1.7.1 release notes](docs/releases/v1.7.1.md) and the
-[audit](docs/designs/done/export-storage-pressure.md).
+(#37 truncated personal-topic broadcasts), and
+[v1.7.1 release notes](docs/releases/v1.7.1.md) /
+[audit](docs/designs/done/export-storage-pressure.md) (#35 ZIP staging cleanup).
 
 ## Public archives and multiple accounts
 

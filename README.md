@@ -1,7 +1,7 @@
 # doubak-extension
 
-当前代码版本：**v1.7.3**。修复带时效签名（`sa_cv` / `sa_ct`）的 CDN 图片排队过期与 Tengine 403 误判为风控停机的问题（[#38](https://github.com/Doubak/doubak-extension/issues/38)），支持突破 500 条截断直接点击预览异常捕获响应头并复制明文诊断。
-变更、兼容性及验证边界见 [v1.7.3 发布说明](docs/releases/v1.7.3.md)。档案格式继续使用 `bundle/1.5`。
+当前代码版本：**v1.7.4**。适配豆瓣游戏 2026-12 改版（新版 `game-interest-list` 列表、链接包裹标签、`.game-interest-comment` 短评、墓碑条目与新版详情页），同时完整兼容旧版 `.common-item` 历史归档，跨版式增量合并零伪修订。
+变更、兼容性及验证边界见 [v1.7.4 发布说明](docs/releases/v1.7.4.md)。档案格式继续使用 `bundle/1.5`。
 
 中文 · **[English README](README.en.md)**
 
