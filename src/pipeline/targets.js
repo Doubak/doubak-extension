@@ -103,7 +103,16 @@ export async function buildNeodb(data, options = {}) {
 
   const files = [{ name: 'neodb-ndjson-import.zip', bytes }];
   for (const s of built.sidecars) files.push({ name: s.name, bytes: enc.encode(s.text) });
-  files.push({ name: '怎么导入.md', bytes: enc.encode(instructions(built.report)) });
+  files.push({
+    name: '怎么导入.md',
+    bytes: enc.encode(instructions({
+      neodb: built.report,
+      shelfHistory: options.shelfHistory ?? true,
+      doulists: data.doulists?.length ?? 0,
+      multiRevisionMarks: data.multiRevisionMarks ?? 0,
+      reMarkedSuperseded: data.reMarkedSuperseded ?? 0,
+    })),
+  });
 
   return { files, report: built.report };
 }

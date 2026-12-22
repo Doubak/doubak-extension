@@ -166,6 +166,23 @@ export function entriesFor(all, selectedAccount = account) {
 // 静态检查在这个文件里是常态（真正的失败要在装好的扩展里点开标签页才发生），
 // 但凡能跑就别只是找——实测过：把 `r.restricted?.length` 改成
 // `false && r.restricted?.length`，找字符串的那版测试一条都不红。
+const NEODB_CAT_LABELS = {
+  movie: '电影',
+  tv: '剧集',
+  book: '图书',
+  music: '音乐',
+  game: '游戏',
+  performance: '舞台剧',
+};
+
+function neodbCategoryLine(byCategory) {
+  if (!byCategory) return '';
+  const parts = Object.entries(byCategory)
+    .filter(([, v]) => (v?.marks ?? 0) > 0)
+    .map(([k, v]) => `${NEODB_CAT_LABELS[k] ?? k} ${v.marks}`);
+  return parts.length ? `（${parts.join(' · ')}）` : '';
+}
+
 export const FORMATS = {
   neodb: {
     button: 'export-neodb',
@@ -177,10 +194,25 @@ export const FORMATS = {
     // 一边发出去，两边都不报错。
     build: (data, o) => buildNeodb(data, o),
     summary: (r) => [
-      `标记 ${r.marks} 条`,
+      `标记 ${r.marks} 条${neodbCategoryLine(r.byCategory)}`,
+      r.marks === 0
+        ? '⚠ 这份导出里没有书影音标记（0 条），传到 NeoDB 书架不会增加任何书影音——请到「覆盖率」或「档案」页确认抓取是否完整'
+        : null,
       `评分 ${r.ratings} · 短评 ${r.comments} · 标签 ${r.tags}`,
       `书评影评 ${r.reviews} · 日记 ${r.notes + r.articles} · 豆列 ${r.collections}`,
       r.shelfLogs ? `状态历史 ${r.shelfLogs} 条（从广播还原，豆瓣自己已经不显示了）` : null,
+      r.preserveExisting
+        ? '已开启「保留 NeoDB 已有旧修改」：首次观测记录不写 updated，也不重置已有标签设置'
+        : null,
+      r.unresolvableLongform
+        ? `${r.unresolvableLongform} 篇长文指向 NeoDB 不支持的条目类型（如豆瓣 App），已改为独立文章保留正文`
+        : null,
+      r.noLink
+        ? `⚠ ${r.noLink} 条标记因作品已被豆瓣删除且无链接，未放进 zip（见 neodb-needs-check.csv）`
+        : null,
+      r.noStatus
+        ? `⚠ ${r.noStatus} 条标记状态无法识别，未放进 zip（见 neodb-needs-check.csv）`
+        : null,
       // **这一条必须出现在卡片上，不能只写进包里那份「怎么导入.md」。**
       // 按下「导出」的人下一步就是把 zip 传上去，而那份说明要解压才看得到——
       // 一句正确的话出现在做决定的人读不到的地方，等于没说。
@@ -422,6 +454,7 @@ async function performExport(kind, selectedAccount) {
       // 之前勾过），而那时它不该有任何影响。判据不靠「界面碰巧是什么样」。
       ...($('export-neodb-unknown')?.checked && !$('export-neodb-unknown')?.disabled
         ? { unknownVisibility: 0 } : {}),
+      ...($('export-neodb-preserve')?.checked ? { preserveExisting: true } : {}),
     });
 
     for (const [i, f] of built.files.entries()) {
@@ -436,7 +469,7 @@ async function performExport(kind, selectedAccount) {
     const handed = await dest.finish();
 
     hideProgress();
-    showResult(format, built, data, entries.length, handed);
+    showResult(format, built, data, entries.length, handed, entries);
 
   } catch (e) {
     // 半截的中转文件不留在 OPFS 里——它不是档案，却会算进档案的配额。
@@ -485,8 +518,8 @@ async function performExport(kind, selectedAccount) {
   }
 }
 
-/** @param {object} format @param {object} built @param {object} data @param {number} bundles */
-function showResult(format, built, data, bundles, handed = null) {
+/** @param {object} format @param {object} built @param {object} data @param {number} bundles @param {object|null} [handed] @param {object[]} [entries] */
+function showResult(format, built, data, bundles, handed = null, entries = []) {
   const el = $('formats-result');
   el.replaceChildren();
 
@@ -504,8 +537,11 @@ function showResult(format, built, data, bundles, handed = null) {
     + (data.groupJoins ?? data.group_joins ?? []).length
     + (data.profile ?? []).length;
   const empty = records === 0;
+  const abortedCount = entries.filter((e) => e.manifest?.status === 'aborted').length;
+  const noNeodbMarks = format.button === 'export-neodb' && built.report?.marks === 0;
 
   el.className = `card tone-${empty ? 'warn' : 'ok'}`;
+  if (!empty && (abortedCount > 0 || noNeodbMarks)) el.className = 'card tone-warn';
 
   const b = document.createElement('b');
   const total = built.files.reduce((n, f) => n + f.bytes.length, 0);
@@ -544,8 +580,15 @@ function showResult(format, built, data, bundles, handed = null) {
   // 于是升级一次，控件就会在用户可能正需要它的时候消失。
   for (const line of format.summary(built.report)) {
     const d = document.createElement('div');
-    d.className = 'cap-sub';
+    d.className = line.startsWith('⚠') ? 'cap-sub warn' : 'cap-sub';
     d.textContent = line;
+    el.append(d);
+  }
+
+  if (abortedCount > 0) {
+    const d = document.createElement('div');
+    d.className = 'cap-sub warn';
+    d.textContent = `⚠ 其中 ${abortedCount} 份档案为中途中止的不完整抓取，部分分类（如书影音标记）可能缺失。`;
     el.append(d);
   }
 

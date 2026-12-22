@@ -890,3 +890,73 @@ test('**Markdown 导出也要筛掉豆瓣上不公开的东西**', async () => {
   const list = await read('tools/sync-vendor.mjs');
   assert.match(list, /'private\.js',/);
 });
+
+describe('NeoDB 导出卡片：分品类统计、0 标记告警、保留旧修改与「怎么导入.md」', () => {
+  test('NeoDB 汇总展示分品类计数，0 条标记时明确给出 ⚠ 告警', () => {
+    const withMarks = FORMATS.neodb.summary({
+      marks: 12,
+      byCategory: { movie: { marks: 8 }, book: { marks: 4 }, music: { marks: 0 } },
+      ratings: 10, comments: 5, tags: 2, reviews: 1, notes: 0, articles: 3, collections: 1, shelfLogs: 0,
+      noLink: 2, noStatus: 1, unresolvableLongform: 1, preserveExisting: true,
+    }).join('\n');
+    assert.match(withMarks, /标记 12 条（电影 8 · 图书 4）/);
+    assert.doesNotMatch(withMarks, /没有书影音标记/);
+    assert.match(withMarks, /保留 NeoDB 已有旧修改/);
+    assert.match(withMarks, /1 篇长文指向 NeoDB 不支持的条目类型/);
+    assert.match(withMarks, /2 条标记因作品已被豆瓣删除/);
+    assert.match(withMarks, /1 条标记状态无法识别/);
+
+    const zeroMarks = FORMATS.neodb.summary({
+      marks: 0, byCategory: {}, ratings: 0, comments: 0, tags: 0,
+      reviews: 11, notes: 0, articles: 77, collections: 9, shelfLogs: 0,
+    }).join('\n');
+    assert.match(zeroMarks, /⚠ 这份导出里没有书影音标记（0 条）/);
+  });
+
+  test('「保留 NeoDB 已有旧修改」开关在 NeoDB 卡片上且默认不传值', async () => {
+    const html = await read('src/ui/panel.html');
+    const card = neodbCard(html);
+    assert.match(card, /<input type="checkbox" id="export-neodb-preserve">/);
+    assert.ok(card.indexOf('export-neodb-preserve') < card.indexOf('id="export-neodb"'), '应排在导出按钮之前');
+    const { PRESERVE_EXISTING_DEFAULT } = await import(
+      '../src/vendor/export-adapters/targets/neodb-ndjson.js');
+    assert.equal(PRESERVE_EXISTING_DEFAULT, false);
+    const src = await read('src/ui/panel/formats.js');
+    assert.match(src, /\$\('export-neodb-preserve'\)\?\.checked \? \{ preserveExisting: true \} : \{\}/);
+  });
+
+  test('扩展端 buildNeodb 生成的「怎么导入.md」包含完整的 NeoDB 章节与真实计数', async () => {
+    const { buildNeodb } = await import('../src/pipeline/targets.js');
+    const data = {
+      account: { user_id: '1', username: 'u' },
+      marks: [{
+        medium: 'movie',
+        subject: { id: '1', url: 'https://movie.douban.com/subject/1/' },
+        revisions: [{ first_observed_at: '2026-12-20T00:00:00+08:00', last_observed_at: '2026-12-20T00:00:00+08:00', fields: { status: 'done', rating: 5, comment: '好' } }],
+      }],
+      subjects: [{
+        medium: 'movie', id: '1', url: 'https://movie.douban.com/subject/1/',
+        revisions: [{ fields: { title: '测试电影' } }],
+      }],
+      longform: [{
+        kind: 'review',
+        revisions: [{ fields: { title: 'App 评', body: '正文', subject_url: 'https://www.douban.com/app/34872396/', published_at: { iso: '2024-01-01T00:00:00+08:00' } } }],
+      }],
+      doulists: [],
+      broadcasts: [],
+      multiRevisionMarks: 0,
+      subjectOf: (m) => (m.subject?.id === '1' ? {
+        medium: 'movie', id: '1', url: 'https://movie.douban.com/subject/1/',
+        revisions: [{ fields: { title: '测试电影' } }],
+      } : null),
+    };
+    const built = await buildNeodb(data, { preserveExisting: true });
+    const guideFile = built.files.find((f) => f.name === '怎么导入.md');
+    assert.ok(guideFile, '缺少怎么导入.md');
+    const guide = new TextDecoder().decode(guideFile.bytes);
+    assert.match(guide, /## NeoDB/, '怎么导入.md 缺失 NeoDB 章节（targets.js 传参遗漏 { neodb } 回归）');
+    assert.match(guide, /\*\*1 条标记\*\*/);
+    assert.match(guide, /保留 NeoDB 已有旧修改/);
+    assert.match(guide, /1 篇长文挂在 NeoDB 不支持的条目类型上/);
+  });
+});
