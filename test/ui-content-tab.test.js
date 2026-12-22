@@ -503,3 +503,37 @@ test('切换档案后迟到的内容解析不能覆盖新档案', async () => {
     assert.doesNotMatch(dom.byId.get('content-list').textContent, new RegExp(OLD_COMMENT));
   } finally { dom.restore(); }
 });
+
+test('只有广播、没有书影音标记页时，在广播视图顶部提示 NeoDB 不导入广播', async () => {
+  const { dom } = await openWithContent();
+  try {
+    dom.byId.get('content-toggle').dispatch('click', {});
+    await settle(dom);
+    const scope = dom.byId.get('content-list').children[0].textContent;
+    assert.match(scope, /NeoDB 不导入广播/);
+    assert.match(scope, /尚未包含书影音「标记」列表页/);
+  } finally {
+    dom.restore();
+  }
+});
+
+test('同时包含书影音标记页时，广播视图不显示缺标记告警', async () => {
+  const movieListHtml = `<html><body><div class="grid-view"><div class="item">
+    <div class="info"><ul>
+      <li class="title"><a href="https://movie.douban.com/subject/35811064/"><em>${SUBJECT_TITLE}</em></a></li>
+      <li><span class="date">2026-07-26</span></li>
+    </ul></div></div></div></body></html>`;
+  const files = await bundleFrom([
+    { intent: 'broadcast.timeline', url: 'https://www.douban.com/people/mewx/statuses?p=1', html: broadcastPage() },
+    { intent: 'interest.list.movie.collect', url: 'https://movie.douban.com/people/mewx/collect', html: movieListHtml },
+  ]);
+  const { dom } = await openWithContent({ files });
+  try {
+    dom.byId.get('content-toggle').dispatch('click', {});
+    await settle(dom);
+    const scope = dom.byId.get('content-list').children[0].textContent;
+    assert.doesNotMatch(scope, /尚未包含书影音「标记」列表页/);
+  } finally {
+    dom.restore();
+  }
+});

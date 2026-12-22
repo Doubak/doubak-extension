@@ -267,7 +267,7 @@ async function renderKind(kind, ctx) {
   for (const it of items) out.append(itemEl(it));
 
   box.className = '';
-  box.replaceChildren(scopeEl({ kind, shown: items.length, failed }), out);
+  box.replaceChildren(scopeEl({ kind, shown: items.length, failed, hasMarks: ctx.hasMarks }), out);
   if (!items.length && !failed) out.append(badEl('这一类里没有解析出条目'));
 }
 
@@ -282,13 +282,18 @@ async function renderKind(kind, ctx) {
  * 把页数写成不带单位的 `广播（173）`，读的人会当成一百七十三条广播，而实测一份
  * 档案里那 173 页装着好几千条。
  */
-function scopeEl({ kind, shown, failed }) {
+function scopeEl({ kind, shown, failed, hasMarks = true }) {
   const el = document.createElement('div');
   el.className = 'muted small content-scope';
   const total = kind.rows.length;
   const bits = [total > PAGE
     ? `解析了前 ${PAGE} 页（共 ${total} 页），列出 ${shown} 条 —— 这一页是抽查，不是完整阅读`
     : `解析了全部 ${total} 页，列出 ${shown} 条`];
+  if (kind.key === 'broadcast' && !hasMarks) {
+    // 广播里每条「看过/读过」都以作品名为标题渲染，极易让只抓完广播的用户误以为
+    // 书影音标记已经齐全，而 NeoDB 只导入书影音标记、不导入广播。
+    bits.push('提示：当前展示的是「广播」动态（NeoDB 不导入广播）；这份档案尚未包含书影音「标记」列表页，如需导入 NeoDB 书架请确认抓取是否完整');
+  }
   if (failed) {
     bits.push(`另有 ${failed} 页没能解析出内容（原始字节仍在档案里，可在「翻看捕获」中查看）`);
   }
@@ -304,6 +309,7 @@ function scopeEl({ kind, shown, failed }) {
 export async function renderContent(ctx) {
   ++renderGeneration;
   const kinds = tally(ctx.entries);
+  const viewCtx = { ...ctx, hasMarks: kinds.some((k) => k.key === 'mark') };
   const bar = $('content-kinds');
   bar.replaceChildren();
 
@@ -324,14 +330,14 @@ export async function renderContent(ctx) {
       for (const other of bar.querySelectorAll('button')) {
         other.setAttribute('aria-selected', String(other === b));
       }
-      void renderKind(k, ctx);
+      void renderKind(k, viewCtx);
     });
     bar.append(b);
   }
 
   const pick = kinds.find((k) => k.key === current) ?? kinds[0];
   current = pick.key;
-  await renderKind(pick, ctx);
+  await renderKind(pick, viewCtx);
 }
 
 /** 换档案时忘掉上次选的类别。 */
