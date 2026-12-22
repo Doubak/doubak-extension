@@ -472,7 +472,11 @@ globalThis.chrome?.runtime?.onMessage?.addListener((msg, _sender, sendResponse) 
             // 「现在在不在跑」只有 offscreen 答得出（`busyWith` / `runner`）。这里
             // 原来还报一个 service worker 自己的 `running` 布尔量，那是它猜的——
             // 它每 30 秒就被杀一次，而推进在另一个上下文里。已随那个标志一起删掉。
-            checkpoint: cp ? { ...cp, failures: st?.checkpointBundleId === cp.bundle_id ? st.checkpointFailures : null } : null,
+            checkpoint: cp ? {
+              ...cp,
+              failures: st?.checkpointBundleId === cp.bundle_id ? st.checkpointFailures : null,
+              counts: st?.checkpointBundleId === cp.bundle_id ? st.checkpointCounts : null,
+            } : null,
             runner: st?.status ?? { active: false },
             // **正在做什么**（全局互斥锁的持有者）。
             //

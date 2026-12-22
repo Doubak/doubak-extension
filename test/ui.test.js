@@ -1555,7 +1555,7 @@ describe('停止运行后，顶部操作栏必须提供明确操作指引', () =
     //
     // 用户的原话是「继续按钮没了，只剩中止」——从顶端看这就是一条死路，而一个
     // 只提供「放弃」的界面会把人推向放弃。
-    assert.match(js, /\.\.\.failureActions\(r\.failures\)/, '没有把失败动作提到顶部动作行');
+    assert.match(js, /\.\.\.failureActions\(r\.failures,\s*finishCtx\)/, '没有把失败动作提到顶部动作行');
   });
 
   test('顶部与清单里指向同一个函数，不是另一套逻辑', () => {
@@ -1572,9 +1572,19 @@ describe('停止运行后，顶部操作栏必须提供明确操作指引', () =
     );
   });
 
-  test('有分页失败时不给「就这样收尾」', async () => {
-    // 跳过分页条目等于免掉水位线赖以成立的前提，那不是用户能授权的事。
-    assert.match(js, /if \(!ordered\.length\) acts\.push\(\['就这样收尾'/);
+  test('有分页失败或仍有待抓队列时不给「就这样收尾」', async () => {
+    // 跳过分页条目等于免掉水位线赖以成立的前提；抓取中途点收尾会把还没抓到
+    // 书影音标记的半成品直接封成 complete。两处统一走 canFinishWithGaps。
+    assert.match(js, /if \(canFinishWithGaps\(failures, ctx\)\) acts\.push\(\['就这样收尾'/);
+    const { canFinishWithGaps } = await import('../src/ui/panel/overview.js');
+    const leaf = [{ url: 'https://img1.doubanio.com/a.jpg', ordered: false }];
+    const ordered = [{ url: 'https://movie.douban.com/people/x/collect?start=15', ordered: true }];
+    assert.equal(canFinishWithGaps(ordered, { stopped: true, stoppedBy: 'failures_pending', counts: { pending: 0, in_flight: 0, awaiting_human: 0, failed: 1 } }), false);
+    assert.equal(canFinishWithGaps(leaf, { stopped: false, stoppedBy: null, counts: { pending: 0, in_flight: 0, awaiting_human: 0, failed: 1 } }), false);
+    assert.equal(canFinishWithGaps(leaf, { stopped: true, stoppedBy: 'user_paused', counts: { pending: 10, in_flight: 0, awaiting_human: 0, failed: 1 } }), false);
+    assert.equal(canFinishWithGaps(leaf, { stopped: true, stoppedBy: 'user_paused', counts: null }), false);
+    assert.equal(canFinishWithGaps(leaf, { stopped: true, stoppedBy: 'user_paused', counts: { pending: 0, in_flight: 0, awaiting_human: 0, failed: 1 } }), true);
+    assert.equal(canFinishWithGaps(leaf, { stopped: true, stoppedBy: 'failures_pending', counts: null }), true);
   });
 });
 
@@ -1851,7 +1861,7 @@ describe('暂停状态下也要能重试', () => {
    * 于是暂停状态下如果只给「继续」，用户会一路点下去，而那几十个页面永远留在
    * 原地——**而且不会有任何地方提醒他**。
    */
-  test('暂停 + 有失败 → 顶端同时有「继续」和「重试」', async () => {
+  test('暂停且仍有待抓队列 + 有失败 → 给「继续」和「重试」，但绝不给「就这样收尾」', async () => {
     const dom = await loadUi({
       which: 'panel',
       onMessage: (msg) => {
@@ -1865,6 +1875,7 @@ describe('暂停状态下也要能重试', () => {
               stopped: true,
               stoppedBy: 'user_paused',
               bundleId: '20260802T101500Z-a1b2c3',
+              counts: { pending: 25, in_flight: 0, done: 10, failed: 2, awaiting_human: 0, terminal_stop: 0 },
               routes: [],
               failures: [
                 { url: 'https://img1.doubanio.com/a.jpg', routeKey: 'asset.subject_cover', attempts: 1, ordered: false, lastError: 'unclassified' },
@@ -1892,9 +1903,122 @@ describe('暂停状态下也要能重试', () => {
       // 先找一个「继续」按钮；而在暂停状态下「继续」与「重试」并排摆着，更看不出
       // 后者也会继续。
       assert.ok(labels.some((x) => x.startsWith('继续，并重试')), `重试按钮没说它会继续：${JSON.stringify(labels)}`);
-      assert.ok(labels.some((x) => x.includes('就这样收尾')), `缺「收尾」：${JSON.stringify(labels)}`);
+      assert.ok(!labels.some((x) => x.includes('就这样收尾')),
+        `还有 25 个待抓条目，顶部不应出现「就这样收尾」：${JSON.stringify(labels)}`);
+      const failText = dom.byId.get('failures').textContent;
+      assert.ok(!failText.includes('就这样收尾'), '失败清单在仍有待抓队列时也不应给出「就这样收尾」');
+      assert.match(failText, /仍有未抓完的路线/);
     } finally {
       dom.restore();
+    }
+  });
+
+  test('抓取进行中出现叶子失败 → 绝不展示「就这样收尾」，避免中途把半成品封成 complete', async () => {
+    const dom = await loadUi({
+      which: 'panel',
+      onMessage: (msg) => (msg.type === 'status'
+        ? {
+          ok: true,
+          checkpoint: null,
+          runner: {
+            active: true,
+            stopped: false,
+            stoppedBy: null,
+            intervalMs: 1000,
+            bundleId: '20260802T101500Z-a1b2c3',
+            counts: { pending: 50, in_flight: 1, done: 10, failed: 1, awaiting_human: 0, terminal_stop: 0 },
+            routes: [],
+            failures: [
+              { url: 'https://img1.doubanio.com/a.jpg', routeKey: 'asset.note_image', attempts: 1, ordered: false, lastError: 'not_found' },
+            ],
+          },
+        }
+        : IDLE(msg)),
+    });
+    try {
+      const failText = dom.byId.get('failures').textContent;
+      assert.ok(!failText.includes('就这样收尾'), '抓取进行中不应展示「就这样收尾」按钮');
+      assert.match(failText, /抓取仍在进行中/);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  test('暂停且全部待抓队列已清空 + 仅余叶子失败 → 允许「就这样收尾」', async () => {
+    const dom = await loadUi({
+      which: 'panel',
+      onMessage: (msg) => (msg.type === 'status'
+        ? {
+          ok: true,
+          checkpoint: null,
+          runner: {
+            active: true,
+            stopped: true,
+            stoppedBy: 'user_paused',
+            bundleId: '20260802T101500Z-a1b2c3',
+            counts: { pending: 0, in_flight: 0, done: 20, failed: 2, awaiting_human: 0, terminal_stop: 0 },
+            routes: [],
+            failures: [
+              { url: 'https://img1.doubanio.com/a.jpg', routeKey: 'asset.subject_cover', attempts: 1, ordered: false, lastError: 'not_found' },
+              { url: 'https://img1.doubanio.com/b.jpg', routeKey: 'asset.subject_cover', attempts: 1, ordered: false, lastError: 'not_found' },
+            ],
+          },
+        }
+        : IDLE(msg)),
+    });
+    try {
+      const labels = [...dom.byId.get('actions').children].map((b) => b.textContent);
+      assert.ok(labels.some((x) => x.includes('就这样收尾')), `待抓队列已清空时应允许收尾：${JSON.stringify(labels)}`);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  test('仅断点态（无存活 runner）：有剩余 pending 或无 counts 的暂停断点不给「就这样收尾」，已清空则允许', async () => {
+    for (const { counts, pauseReason, expectFinish, label } of [
+      {
+        counts: { pending: 12, in_flight: 0, done: 5, failed: 1, awaiting_human: 0, terminal_stop: 0 },
+        pauseReason: 'user_paused',
+        expectFinish: false,
+        label: '断点仍有 pending',
+      },
+      {
+        counts: null,
+        pauseReason: 'user_paused',
+        expectFinish: false,
+        label: '旧暂停断点缺 counts 时保守隐藏',
+      },
+      {
+        counts: { pending: 0, in_flight: 0, done: 18, failed: 1, awaiting_human: 0, terminal_stop: 0 },
+        pauseReason: 'failures_pending',
+        expectFinish: true,
+        label: '断点队列已清空且仅余叶子失败',
+      },
+    ]) {
+      const dom = await loadUi({
+        which: 'panel',
+        onMessage: (msg) => (msg.type === 'status'
+          ? {
+            ok: true,
+            runner: { active: false },
+            checkpoint: {
+              bundle_id: '20260802T101500Z-a1b2c3',
+              pause_reason: pauseReason,
+              counts,
+              failures: [
+                { url: 'https://img1.doubanio.com/a.jpg', routeKey: 'asset.note_image', attempts: 1, ordered: false, lastError: 'not_found' },
+              ],
+            },
+          }
+          : IDLE(msg)),
+      });
+      try {
+        const labels = [...dom.byId.get('actions').children].map((b) => b.textContent);
+        assert.equal(labels.some((x) => x.includes('就这样收尾')), expectFinish, `${label}：顶部按钮 ${JSON.stringify(labels)}`);
+        assert.equal(dom.byId.get('failures').textContent.includes('就这样收尾'), expectFinish, `${label}：失败清单按钮不匹配`);
+      } finally {
+        dom.restore();
+      }
     }
   });
 

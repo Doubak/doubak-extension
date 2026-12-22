@@ -271,6 +271,7 @@ export async function refresh() {
       const speedNote = r.backoffLevel ? `\n当前请求间隔 ${(r.intervalMs / 1000).toFixed(1)} 秒（已降速 ${r.backoffLevel} 级）。` : '';
       setState(tone, title, why + speedNote);
       const backoffAction = r.backoffLevel > 0 ? [['恢复原速', resetPacerSpeed]] : [];
+      const finishCtx = { stopped: true, stoppedBy: r.stoppedBy, counts: r.counts ?? null };
       setActions([
         ...(action ? [[action, resumeCrawl, 'primary']] : []),
         ...backoffAction,
@@ -281,12 +282,15 @@ export async function refresh() {
         // 下它更隐蔽——「继续」看起来什么都能解决，实际上它**不会重试失败条目**
         // （重试刻意只能由人触发，见 frontier.retryFailed）。于是用户会一路点
         // 「继续」，而那几十个页面永远留在原地。
-        ...failureActions(r.failures),
+        ...failureActions(r.failures, finishCtx),
         // 停下来之后**尤其**需要这个：不想接着抓的话，只有中止才能把这份档案
         // 放开（暂停不行——它还挂在「正在抓的那份」上，删不掉）。
         ['中止这次抓取', () => abortCrawl(r.bundleId), 'danger'],
       ]);
-      renderFailures(r.failures ?? []);
+      renderFailures(r.failures ?? [], {
+        allowFinish: canFinishWithGaps(r.failures, finishCtx),
+        running: false,
+      });
       renderRoutes(r.routes ?? []);
       return;
     }
@@ -298,7 +302,7 @@ export async function refresh() {
       : '';
     setState('busy', '正在抓取', `档案 ${r.bundleId} · 当前间隔 ${(r.intervalMs / 1000).toFixed(1)} 秒` +
       (r.backoffLevel ? `（已降速 ${r.backoffLevel} 级）` : '') + where);
-    renderFailures(r.failures ?? []);
+    renderFailures(r.failures ?? [], { allowFinish: false, running: true });
     const backoffAction = r.backoffLevel > 0 ? [['恢复原速', resetPacerSpeed]] : [];
     setActions([
       ['暂停', async () => {
@@ -323,12 +327,17 @@ export async function refresh() {
     const speedNote = cpBackoff ? `\n当前请求间隔 ${(currentInterval / 1000).toFixed(1)} 秒（已降速 ${cpBackoff} 级）。` : '';
     setState(tone, title, why + speedNote);
     const backoffAction = cpBackoff > 0 ? [['恢复原速', resetPacerSpeed]] : [];
+    const cpFinishCtx = {
+      stopped: true,
+      stoppedBy: s.checkpoint.pause_reason,
+      counts: s.checkpoint.counts ?? null,
+    };
     setActions([
       ...(action ? [[action, resumeCrawl, 'primary']] : []),
       ...backoffAction,
       // offscreen 只读完整断点提供失败清单，手动暂停也直接显示重试入口。
-      // 清单尚不可读时保留通用重试；不能在不知道是否有分页失败时提供带缺口收尾。
-      ...(Array.isArray(s.checkpoint.failures) ? failureActions(s.checkpoint.failures)
+      // 清单尚不可读时保留通用重试；不能在不知道是否有分页失败或剩余队列时提供带缺口收尾。
+      ...(Array.isArray(s.checkpoint.failures) ? failureActions(s.checkpoint.failures, cpFinishCtx)
         : action || s.checkpoint.pause_reason !== 'failures_pending'
         ? []
         : [['重试抓不下来的页面', retryFailures]]),
@@ -336,7 +345,10 @@ export async function refresh() {
       // 而那正是用户最可能想说「这次不抓了」的时刻。
       ['中止这次抓取', () => abortCrawl(s.checkpoint.bundle_id), 'danger'],
     ]);
-    renderFailures(s.checkpoint.failures ?? []);
+    renderFailures(s.checkpoint.failures ?? [], {
+      allowFinish: canFinishWithGaps(s.checkpoint.failures, cpFinishCtx),
+      running: false,
+    });
     // 进度表交给「上一次的结果」：这时候没有 runner，但档案里的 crawl_state 有。
     // 空着一片什么都不说，比显示上一次的结果糟糕。
     if (!lastRunShown) {
@@ -770,6 +782,29 @@ async function finishWithGaps(leaves) {
 }
 
 /**
+ * 当前是否允许「带着叶子缺口就这样收尾」。
+ *
+ * 必须同时满足：已停下、没有分页失败、且所有待抓/在途/软封锁队列已清空（或处于
+ * `failures_pending` 终态）。抓取中途出现个别叶子失败时绝不给这个出口——否则用户
+ * 点下去会把还没抓到书影音标记的半成品直接封成 complete。
+ *
+ * @param {Array<object>|null|undefined} failures
+ * @param {{stopped?: boolean, stoppedBy?: string|null, counts?: Record<string, number>|null}} [ctx]
+ */
+export function canFinishWithGaps(failures, { stopped = false, stoppedBy = null, counts = null } = {}) {
+  if (!failures?.length) return false;
+  if (failures.some((f) => f.ordered)) return false;
+  if (!stopped) return false;
+  if (counts) {
+    return (counts.pending ?? 0) === 0
+      && (counts.in_flight ?? 0) === 0
+      && (counts.awaiting_human ?? 0) === 0
+      && (counts.terminal_stop ?? 0) === 0;
+  }
+  return stoppedBy === 'failures_pending';
+}
+
+/**
  * 停下来之后，顶部那一行该给哪些按钮。
  *
  * ## 为什么不能只靠下面那张失败清单
@@ -784,11 +819,11 @@ async function finishWithGaps(leaves) {
  * 所以把同样的两个动作也放到顶部。它们指向同一个函数，不是另一套逻辑。
  *
  * @param {Array<object>} failures
+ * @param {{stopped?: boolean, stoppedBy?: string|null, counts?: Record<string, number>|null}} [ctx]
  * @returns {Array<[string, () => void] | [string, () => void, string]>}
  */
-function failureActions(failures) {
+function failureActions(failures, ctx = {}) {
   if (!failures?.length) return [];
-  const ordered = failures.filter((f) => f.ordered);
   /**
    * **按钮上要写「继续」，因为它真的会继续。**
    *
@@ -801,9 +836,8 @@ function failureActions(failures) {
    */
   /** @type {Array<any>} */
   const acts = [[`继续，并重试这 ${failures.length} 个`, retryFailures]];
-  // 有分页失败就不给「就这样收尾」：跳过它等于免掉水位线赖以成立的前提，
-  // 那不是用户能授权的事。与失败清单里的判断保持一致。
-  if (!ordered.length) acts.push(['就这样收尾', () => finishWithGaps(failures)]);
+  // 有分页失败或仍有未抓完的队列就不给「就这样收尾」：与失败清单及 runner._finish 守卫保持一致。
+  if (canFinishWithGaps(failures, ctx)) acts.push(['就这样收尾', () => finishWithGaps(failures)]);
   return acts;
 }
 
@@ -1057,7 +1091,7 @@ async function showPreflight() {
  *
  * @param {Array<object>} failures
  */
-function renderFailures(failures) {
+function renderFailures(failures, { allowFinish = false, running = false } = {}) {
   const el = $('failures');
   if (!failures?.length) {
     if (el.dataset.mode !== 'empty') {
@@ -1081,6 +1115,10 @@ function renderFailures(failures) {
     ordered.length
       ? `其中 ${ordered.length} 个是分页条目——跳过它们就再也不能声称「这条线以上全都` +
         '抓到了」，所以只能重试，不能就这样收尾。'
+      : running
+      ? '抓取仍在进行中，个别页面失败不会中断其余分类（包括书影音标记）。可等全部路线完成后再重试或收尾。'
+      : !allowFinish
+      ? '当前仍有未抓完的路线，请先点击「继续」或「继续，并重试」完成其余抓取，暂不能直接收尾。'
       : '这些请求不涉及列表翻页。可以重试，也可以确认就这样收尾；未抓到的内容会记为缺口。',
   ));
   el.append(card);
@@ -1144,9 +1182,9 @@ function renderFailures(failures) {
   };
   acts.append(retry);
 
-  // **只有全是叶子失败时才给这个按钮。** 有分页失败还放开它，等于让用户点一下就
-  // 免掉水位线赖以成立的前提——那不是他能授权的事。
-  if (!ordered.length) {
+  // **只有在全部待抓队列已清空且全是叶子失败时才给这个按钮。**
+  // 抓取中途或有剩余队列时放开它，会把还没抓到书影音标记的半成品直接封成 complete。
+  if (!ordered.length && allowFinish) {
     const accept = document.createElement('button');
     accept.className = 'act';
     accept.textContent = '就这样收尾';

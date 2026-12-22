@@ -1261,6 +1261,19 @@ export class CrawlRunner {
         );
       }
 
+      // **队列里还有待抓取的条目时，绝不允许标成 complete（即使 acceptLeafGaps=true）。**
+      // 真实事故：用户在 P25（豆列）阶段看到 1 个叶子失败便点了「就这样收尾」，
+      // 当时 P40 全部书影音标记路线仍在 pending 队列中，档案却被强行标成 complete
+      // 且清空了断点——导致导出的 NeoDB 包只有日记/豆列而 0 条书影音标记。
+      const counts = frontier.counts();
+      const unfinished = counts.pending + counts.in_flight + counts.terminal_stop;
+      if (unfinished > 0) {
+        throw new Error(
+          `还有 ${unfinished} 个待抓取条目尚未处理，不能标成「已完成」——` +
+            '请先继续完成剩余路线；如确定不再继续，请选择「中止这次抓取」。',
+        );
+      }
+
       const leaves = frontier.failedItems();
       if (leaves.length > 0 && !acceptLeafGaps) {
         throw new Error(

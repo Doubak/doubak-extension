@@ -71,7 +71,7 @@ import { snapshotBacklog, truncatedTopicBacklog } from '../crawl/broadcast-snaps
 
 import { CrawlRunner } from '../crawl/runner.js';
 import { Pacer } from '../crawl/pacing.js';
-import { RunStore, checkpointFailures } from '../crawl/run-store.js';
+import { RunStore, checkpointFailures, checkpointCounts } from '../crawl/run-store.js';
 import { createDrive, driveWithinBudget, provesLiveness } from '../crawl/driver.js';
 import { MemoryKvStore } from '../storage/kv-store.js';
 import { IdbKvStore } from '../storage/idb-kv-store.js';
@@ -890,7 +890,7 @@ export async function handleOp(msg) {
         // 只读断点，不恢复、不发请求。重载后也能展示失败分页及正确的重试入口。
         const cp = status.active ? null : await getRunStore().loadCheckpoint();
         return { ok: true, status, busyWith: lock.holder, checkpointBundleId: cp?.bundle_id,
-          checkpointFailures: checkpointFailures(cp) };
+          checkpointFailures: checkpointFailures(cp), checkpointCounts: checkpointCounts(cp) };
       }
 
       case 'deleteBundle': {

@@ -2730,3 +2730,59 @@ test('账号异常页不能掩盖实际登录 UID 切换', async () => {
   assert.equal((await runner.runBatch()).stoppedBy, 'account_switched');
   assert.equal(runner.status().counts.awaiting_human ?? 0, 0);
 });
+
+test('仍有待抓条目时，即使 acceptLeafGaps=true 也拒绝标成 complete；全部跑完后才允许带叶子缺口收尾', async () => {
+  const { checkpointCounts } = await import('../src/crawl/run-store.js');
+  const deniedUrl = 'https://movie.douban.com/review/7575457/';
+  const deniedHtml = readFileSync(new URL('./fixtures/review-permission-denied.html', import.meta.url), 'utf8')
+    .replace('USER_ID: "REDACTED_UID"', 'USER_ID: "82160871"');
+  const reviewListHtml = (url) => {
+    const items = url.endsWith('start=0')
+      ? `<div class="main review-item" id="1"><h2><a href="${deniedUrl}">影评</a></h2><span class="main-meta">2026-11-01</span></div>`
+      : '';
+    return `<html><head><title>我的评论</title></head><body>${NAV}<h1>我的评论(1)</h1><div class="review-list chart ">${items}</div></body></html>`;
+  };
+  const movieEmptyHtml = `<html><head><title>我看过的影视(0)</title></head><body>${NAV}<div id="db-usr-profile"></div><h1>我看过的影视(0)</h1><div class="grid-view"></div></body></html>`;
+  const { runner, runStore } = harness((url) => {
+    if (url.includes('/reviews?')) return reviewListHtml(url);
+    if (url === deniedUrl) return { status: 403, body: deniedHtml };
+    if (url.includes('movie.douban.com/people/example/collect')) return movieEmptyHtml;
+    return PROFILE;
+  }, { batchSize: 1 });
+
+  await runner.start({
+    username: 'example',
+    onlyRoutes: ['review.list', 'review.item', 'interest.movie.collect'],
+    includeCatalog: false,
+    includeCovers: false,
+  });
+
+  // 逐批推进，直到 review.item 出现叶子失败、且后面的 interest.movie.collect 仍在 pending
+  for (let i = 0; i < 6; i++) {
+    await runner.runBatch();
+    const st = runner.status();
+    if (st.failures.length > 0 && st.counts.pending > 0) break;
+  }
+  const mid = runner.status();
+  assert.ok(mid.failures.length > 0, '前提：应已有叶子失败');
+  assert.ok(mid.counts.pending > 0, '前提：后面还有未抓的书影音路线');
+
+  // 即使 acceptLeafGaps=true，也绝不能在还有 pending 条目时标成 complete！
+  await assert.rejects(
+    runner.finish('complete', { acceptLeafGaps: true }),
+    /待抓取条目尚未处理/,
+  );
+  // 拒绝之后 runner 与 checkpoint 必须保持完好，继续把剩余路线抓完
+  assert.equal(runner.status().active, true);
+  const cp = await runStore.loadCheckpoint();
+  assert.ok(checkpointCounts(cp).pending > 0, 'checkpointCounts 应准确统计剩余 pending 条目');
+  assert.equal(checkpointCounts(null), null);
+
+  for (let i = 0; i < 10; i++) {
+    if ((await runner.runBatch()).done) break;
+  }
+  assert.equal(runner.status().counts.pending, 0);
+  const manifest = await runner.finish('complete', { acceptLeafGaps: true });
+  assert.equal(manifest.status, 'complete');
+  assert.ok(manifest.crawl_state.some((r) => r.route_key === 'interest.movie.collect'), '后续路线必须确实跑完');
+});

@@ -49,6 +49,17 @@ export function checkpointFailures(cp) {
   });
 }
 
+/** 从断点里的 frontier 统计各状态条数，供面板判断是否仍存在未抓完的待抓条目。 */
+export function checkpointCounts(cp) {
+  if (!Array.isArray(cp?.frontier)) return null;
+  const out = { pending: 0, in_flight: 0, done: 0, failed: 0, awaiting_human: 0, terminal_stop: 0 };
+  for (const it of cp.frontier) {
+    const state = it.state === 'in_flight' ? 'pending' : it.state;
+    if (state in out) out[state] += 1;
+  }
+  return out;
+}
+
 /** KV 里存「当前在抓什么」的键。 */
 export const CURRENT_RUN_KEY = 'doubak.currentRun';
 
