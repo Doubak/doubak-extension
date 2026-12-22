@@ -138,6 +138,18 @@ export function instructions(r) {
         }
       }
     }
+    if (r.neodb.preserveExisting) {
+      L.push('✦ 这一份开启了**保留 NeoDB 已有旧修改**（`--preserve-existing`）：');
+      L.push('  首次观测的历史记录不写 `updated`、也不发送顶层标签定义，只补充 NeoDB 尚未存在的');
+      L.push('  新条目、更新状态变化，以及豆备跨次抓取实际观测到的编辑，避免覆写你在 NeoDB 手动');
+      L.push('  改过的旧记录或已置顶/私密的标签。');
+      L.push('');
+    }
+    if (r.neodb.unresolvableLongform) {
+      L.push(`✦ 有 **${r.neodb.unresolvableLongform} 篇长文挂在 NeoDB 不支持的条目类型上**（例如豆瓣 App），`);
+      L.push('  已自动转为独立文章（Article）保留正文，避免导入时出现固定失败项。');
+      L.push('');
+    }
     if (r.neodb.noLink) {
       L.push(`⚠ **${r.neodb.noLink} 条没有放进 zip**：这些作品豆瓣已经删掉了，`);
       L.push('档案里连链接都没有，NeoDB 无从定位。它们列在 `neodb/neodb-needs-check.csv` 里，');

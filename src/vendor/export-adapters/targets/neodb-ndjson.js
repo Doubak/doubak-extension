@@ -187,13 +187,25 @@ export const NOTES_VISIBILITY_DEFAULT = 0;
 
 export const UNKNOWN_VISIBILITY_DEFAULT = 2;
 
+/**
+ * 保留 NeoDB 已有旧修改（保守增量模式）默认关闭，维持既有全量/多轮同步行为不变。
+ * 开启后：仅在跨 revision 确实观测到字段变化时写 `content.updated`，并省略顶层 `Tag` 记录
+ * （由 `TagMember` 触发 NeoDB 的 `Tag.objects.get_or_create`），避免首次导入覆盖用户在
+ * NeoDB 手动改过的旧条目、豆坟精确到秒的时间戳，或已置顶/私密的同名标签。
+ */
+export const PRESERVE_EXISTING_DEFAULT = false;
+
 export function buildNeodbNdjson(data, options = {}) {
   const {
     shelfHistory = true, visibility = 0,
     notesVisibility = NOTES_VISIBILITY_DEFAULT,
     unknownVisibility = UNKNOWN_VISIBILITY_DEFAULT,
+    preserveExisting = PRESERVE_EXISTING_DEFAULT,
     generator = 'doubak-export-adapters',
   } = options;
+  if (typeof preserveExisting !== 'boolean') {
+    throw new Error(`preserveExisting 只能是布尔值，收到 ${preserveExisting}`);
+  }
   if (![0, 1, 2].includes(visibility)) {
     throw new Error(`visibility 只能是 0（公开）/ 1（仅关注者）/ 2（仅提及者），收到 ${visibility}`);
   }
@@ -228,6 +240,7 @@ export function buildNeodbNdjson(data, options = {}) {
     // 说明文件与卡片要照实说「这一份里写成了几」，所以把这次的取值带上。
     notesVisibility,
     unknownVisibility,
+    preserveExisting,
     marks: 0,
     ratings: 0,
     comments: 0,
@@ -236,6 +249,7 @@ export function buildNeodbNdjson(data, options = {}) {
     reviews: 0,
     notes: 0,
     articles: 0, // 不挂作品的长文，CSV 那边没有去处
+    unresolvableLongform: 0, // 长文指向 NeoDB 不支持的条目类型（如豆瓣 App），已改为独立 Article 保留正文
     // 在豆瓣上不公开的长文，逐篇点名（标题 + 是谁让它不公开的）。**要点名而不是
     // 计数**：这两种的方向相反，看的人得能分出「这是我自己藏的」和「这是豆瓣锁的」。
     restricted: [],
@@ -269,18 +283,22 @@ export function buildNeodbNdjson(data, options = {}) {
   /**
    * 登记一个条目，返回它的 catalog id（也就是那个 URL）。
    * @param {string} url
-   * @param {{category?: string, title?: string, imdb?: string|null}} [meta]
+   * @param {{category?: string, title?: string, imdb?: string|null, isbn?: string|null}} [meta]
    */
   const ref = (url, meta = {}) => {
     if (!catalog.has(url)) {
       const entry = { id: url };
       if (meta.category && AP_TYPE[meta.category]) entry.type = AP_TYPE[meta.category];
       if (meta.title) entry.title = meta.title;
+      // NeoDB `parse_catalog` 自 a3b55e4 起会把顶层 `isbn` / `imdb` 拼成 info 兜底查找，
+      // 豆瓣图书页失效或暂抓不下来时可靠 ISBN 命中 NeoDB 库里已有版本。
+      if (meta.isbn) entry.isbn = meta.isbn;
       if (meta.imdb) entry.external_resources = [{ url: `https://www.imdb.com/title/${meta.imdb}/` }];
       catalog.set(url, entry);
     }
     return url;
   };
+  const updatedOf = (record, fields) => changedAt(record, fields, { onlyWhenChanged: preserveExisting });
 
   const byUrl = new Map();
   for (const s of data.subjects) if (s.url) byUrl.set(s.url, s);
@@ -339,7 +357,7 @@ export function buildNeodbNdjson(data, options = {}) {
     }
 
     const ids = identifiers(sf);
-    const item = ref(url, { category, title: sf?.title ?? undefined, imdb: ids.imdb });
+    const item = ref(url, { category, title: sf?.title ?? undefined, imdb: ids.imdb, isbn: ids.isbn });
     const published = f.marked_at?.iso ?? undefined;
     if (!published) report.noMarkedAt += 1;
 
@@ -351,7 +369,7 @@ export function buildNeodbNdjson(data, options = {}) {
         type: 'Status',
         status: shelf,
         published,
-        updated: changedAt(mark, ['status', 'marked_at']),
+        updated: updatedOf(mark, ['status', 'marked_at']),
         withRegardTo: item,
       },
       // `progress` 故意不写。它是三态的，`null` 是「清掉已有进度」——
@@ -380,7 +398,7 @@ export function buildNeodbNdjson(data, options = {}) {
           worst: 1,
           value: f.rating * 2,
           published,
-          updated: changedAt(mark, ['rating']),
+          updated: updatedOf(mark, ['rating']),
           withRegardTo: item,
         },
       }));
@@ -396,7 +414,7 @@ export function buildNeodbNdjson(data, options = {}) {
           type: 'Comment',
           content: f.comment,
           published,
-          updated: changedAt(mark, ['comment']),
+          updated: updatedOf(mark, ['comment']),
           withRegardTo: item,
         },
       }));
@@ -429,7 +447,12 @@ export function buildNeodbNdjson(data, options = {}) {
     }
   }
 
-  const tagsOut = [...tagNames].map((name) => line({ type: 'Tag', name, visibility: vis, pinned: false }));
+  // `import_tag` 是 `update_or_create(defaults={visibility, pinned: False})`，会把用户在
+  // NeoDB 上已置顶或设私密的同名标签重置。`preserveExisting` 模式下省略顶层 `Tag` 记录，
+  // 让 `import_tag_member` 的 `Tag.objects.get_or_create` 只建缺的、不动已有的。
+  const tagsOut = preserveExisting
+    ? []
+    : [...tagNames].map((name) => line({ type: 'Tag', name, visibility: vis, pinned: false }));
   report.tags = tagNames.size;
 
   // ---- 长文：挂作品的进 Review / Note，不挂的进 Article ---------------------
@@ -512,12 +535,15 @@ export function buildNeodbNdjson(data, options = {}) {
         url: piece.url ?? null,
       });
     }
-    const url = f.subject_url ?? null;
+    const rawUrl = f.subject_url ?? null;
+    const url = resolveLongformUrl(rawUrl, { byUrl, byId });
     const subject = url ? byUrl.get(url) ?? null : null;
 
     if (!url) {
-      // CSV 那边这 3 篇日记是**直接丢掉的**——NeoDB 的笔记必须挂一个条目。
-      // NDJSON 有 Article，不挂条目的长文终于有了去处。
+      // 没有挂作品，或者挂在 NeoDB 不支持的条目类型上（实测遇到 `www.douban.com/app/<id>/`
+      // 豆瓣应用评论：硬写进 catalog + Review 在 NeoDB 侧 100% 失败）。降级成独立 Article，
+      // 既保留正文不丢字，也不往 zip 里塞注定失败的记录。
+      if (rawUrl) report.unresolvableLongform += 1;
       articlesOut.push(line({
         type: 'Article',
         visibility: pieceVis,
@@ -533,7 +559,7 @@ export function buildNeodbNdjson(data, options = {}) {
           // 所以走 `source`；`import_article` 只在没有 source 的时候才退回 content。
           source: { content: f.body ?? '', mediaType: 'text/markdown' },
           published,
-          updated: changedAt(piece, ['title', 'body']),
+          updated: updatedOf(piece, ['title', 'body']),
         },
       }));
       report.articles += 1;
@@ -548,6 +574,7 @@ export function buildNeodbNdjson(data, options = {}) {
       category: category ?? undefined,
       title: subject ? fieldsOf(subject).title ?? undefined : undefined,
       imdb: ids.imdb,
+      isbn: ids.isbn,
     });
 
     if (piece.kind === 'review') {
@@ -561,7 +588,7 @@ export function buildNeodbNdjson(data, options = {}) {
           content: f.body ?? '',
           mediaType: 'text/markdown',
           published,
-          updated: changedAt(piece, ['title', 'body']),
+          updated: updatedOf(piece, ['title', 'body']),
           withRegardTo: item,
         },
       }));
@@ -577,7 +604,7 @@ export function buildNeodbNdjson(data, options = {}) {
           content: f.body ?? '',
           sensitive: false,
           published,
-          updated: changedAt(piece, ['title', 'body']),
+          updated: updatedOf(piece, ['title', 'body']),
           withRegardTo: item,
           // progress 同样不写：豆瓣不记「读到第几页」，编一个出来就是无中生有。
         },
@@ -639,7 +666,7 @@ export function buildNeodbNdjson(data, options = {}) {
         name: f.title ?? '',
         content: f.description ?? '',
         published: firstObservedAt(doulist),
-        updated: changedAt(doulist, ['title', 'description', 'items']),
+        updated: updatedOf(doulist, ['title', 'description', 'items']),
       },
       items,
     }));
@@ -856,7 +883,30 @@ function resolveDoulistEntry(entry, { byUrl, byId }) {
 
 
 /**
- * 这条记录的**这几个字段**最后一次变成现在这个样子，是什么时候。
+ * 把长文的 `subject_url` 规整成 NeoDB 认得的豆瓣条目 URL；认不出来（如豆瓣 App
+ * `www.douban.com/app/<id>/`）返回 null，调用方据此降级为独立 Article。
+ *
+ * @param {string|null} url
+ * @param {{byUrl: Map<string, object>, byId: Map<string, object[]>}} index
+ * @returns {string|null}
+ */
+function resolveLongformUrl(url, { byUrl, byId }) {
+  if (!url) return null;
+  if (RESOLVABLE.some((p) => p.test(url))) return url;
+  const known = byUrl.get(url);
+  if (known?.url && RESOLVABLE.some((p) => p.test(known.url))) return known.url;
+  const m = /\/(?:subject|game)\/(\d+)\/?$/.exec(url);
+  if (m) {
+    const hits = byId.get(m[1]) ?? [];
+    if (hits.length === 1 && hits[0].url && RESOLVABLE.some((p) => p.test(hits[0].url))) {
+      return hits[0].url;
+    }
+  }
+  return null;
+}
+
+/**
+ * 一条记录的**这几个字段**最后一次变成现在这个样子，是什么时候。
  *
  * ## 为什么要有这个东西
  *
@@ -883,9 +933,12 @@ function resolveDoulistEntry(entry, { byUrl, byId }) {
  *
  * @param {{revisions?: object[]}} record
  * @param {string[]} fields 这条产出记录真正携带的字段
+ * @param {{onlyWhenChanged?: boolean}} [opts]
+ *   为 true 时，只在跨 revision 确实观测到变更（`start !== revs[0]`）时返回时间；
+ *   首次观测（单条或全程未变）返回 undefined，避免让 NeoDB 误以为老条目在今天被编辑过。
  * @returns {string|undefined} ISO 时间；档案里没有摘要/时间时返回 undefined（那就不写这个键）
  */
-function changedAt(record, fields) {
+function changedAt(record, fields, { onlyWhenChanged = false } = {}) {
   const revs = [...(record?.revisions ?? [])]
     .sort((a, b) => (a.last_observed_at ?? '').localeCompare(b.last_observed_at ?? ''));
   if (revs.length === 0) return undefined;
@@ -901,6 +954,7 @@ function changedAt(record, fields) {
     if (!fields.every((f) => sig(revs[i], f) === sig(latest, f))) break;
     start = revs[i];
   }
+  if (onlyWhenChanged && start === revs[0]) return undefined;
   return start.first_observed_at ?? undefined;
 }
 
