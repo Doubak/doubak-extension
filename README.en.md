@@ -38,14 +38,19 @@ Two things an English-speaking reader should know before installing:
   a background host page and ZIP downloads; Chrome and Edge can write to a chosen folder.
   Safari is not supported. Other browsers need separate verification.
 
-v1.7.4 adapts to Douban Games' 2026-12 UI redesign (`game-interest-list` markup,
-anchor-wrapped tags, `.game-interest-comment` short reviews, tombstone items with
-`asset.doubanio.com` placeholders, and updated detail-page anchors) while keeping full
-backward compatibility with legacy `.common-item` archives (parser `0.20.0`, zero spurious
-revisions across old and new bundles). See the [v1.7.4 release notes](docs/releases/v1.7.4.md)
-(Chinese).
+v1.7.5 prevents premature "finish with gaps" (`就这样收尾`) sealing of incomplete crawls while
+pending routes remain (enforced in both the panel UI and `CrawlRunner._finish`), syncs updated
+NeoDB NDJSON export rules (demoting reviews on unsupported Douban targets such as `/app/` to
+standalone `Article` records, emitting top-level `isbn` in `catalog.ndjson`, and adding an
+opt-in "preserve existing NeoDB edits" toggle), fixes missing `## NeoDB` instructions in
+`怎么导入.md`, adds per-category mark breakdowns and zero-mark warnings on the NeoDB export card,
+and clarifies in the archive broadcast view when no mark list pages are present
+([doubak-export-adapters#7](https://github.com/Doubak/doubak-export-adapters/issues/7)).
+See the [v1.7.5 release notes](docs/releases/v1.7.5.md) (Chinese).
 
-Earlier releases remain documented in [v1.7.3 release notes](docs/releases/v1.7.3.md)
+Earlier releases remain documented in [v1.7.4 release notes](docs/releases/v1.7.4.md)
+(Douban Games 2026-12 UI redesign),
+[v1.7.3 release notes](docs/releases/v1.7.3.md)
 (#38 signed CDN 403 handling and archive diagnostics),
 [v1.7.2 release notes](docs/releases/v1.7.2.md) and its
 [design & live verification record](docs/designs/done/truncated-broadcast-full-text.md)

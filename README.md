@@ -1,7 +1,7 @@
 # doubak-extension
 
-当前代码版本：**v1.7.4**。适配豆瓣游戏 2026-12 改版（新版 `game-interest-list` 列表、链接包裹标签、`.game-interest-comment` 短评、墓碑条目与新版详情页），同时完整兼容旧版 `.common-item` 历史归档，跨版式增量合并零伪修订。
-变更、兼容性及验证边界见 [v1.7.4 发布说明](docs/releases/v1.7.4.md)。档案格式继续使用 `bundle/1.5`。
+当前代码版本：**v1.7.5**。拦截抓取中途仍有待抓路线时误触「就这样收尾」导致半成品封档的问题，修复 NeoDB 导出说明缺失章节、不支持条目类型的长评导入失败（自动降级为独立文章保留正文）与图书 ISBN 兜底匹配，新增 NeoDB「保留 NeoDB 已有旧修改」导出选项、分分类标记数量明细与 0 标记预警，以及「档案」页广播与书影音标记区分提示（[doubak-export-adapters#7](https://github.com/Doubak/doubak-export-adapters/issues/7)）。
+变更、兼容性及验证边界见 [v1.7.5 发布说明](docs/releases/v1.7.5.md)。档案格式继续使用 `bundle/1.5`。
 
 中文 · **[English README](README.en.md)**
 
